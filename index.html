@@ -1,0 +1,1859 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>藥師文獻分流交辦工具｜PubMed 本機去重、缺件隔離與繁中交辦包</title>
+<meta name="description" content="去重、算筆數、抓缺件交給本機程式硬算；讀懂臨床意義才交給 AI。免安裝、零上傳、可離線處理 PubMed .nbib 與 .txt。">
+<style>
+*,*::before,*::after{box-sizing:border-box}
+:root{
+  --canvas:#f6f4ee;
+  --surface:#ffffff;
+  --surface-soft:#faf8f3;
+  --border:#e3ded1;
+  --border-strong:#cfc9b8;
+  --ink:#172b24;
+  --ink-2:#4a5d56;
+  --muted:#73847d;
+  --primary:#145241;
+  --primary-hover:#0e3e31;
+  --primary-tint:#edf5f1;
+  --warn:#a85513;
+  --warn-tint:#fdf6ed;
+  --danger:#b53824;
+  --danger-tint:#fdf4f2;
+}
+html,body{
+  margin:0;padding:0;
+  font-family:"Noto Sans TC","PingFang TC","Microsoft JhengHei",system-ui,-apple-system,sans-serif;
+  background:var(--canvas);
+  color:var(--ink);
+  line-height:1.5;
+  -webkit-font-smoothing:antialiased;
+}
+button{font-family:inherit;cursor:pointer}
+button:focus-visible,a:focus-visible,textarea:focus-visible{
+  outline:2px solid var(--primary);
+  outline-offset:2px;
+}
+
+.page{
+  max-width:1240px;
+  margin:0 auto;
+  padding:20px 28px 24px;
+}
+
+/* 1. Quiet Header */
+.header{
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:14px;
+  padding-bottom:14px;
+  border-bottom:1px solid var(--border);
+  flex-wrap:wrap;
+}
+.title-group{min-width:0;flex:1 1 320px}
+.title-group h1{
+  margin:0;
+  font-size:22px;
+  font-weight:800;
+  letter-spacing:-0.2px;
+  color:var(--ink);
+}
+.tagline{
+  margin:4px 0 0;
+  font-size:13.5px;
+  color:var(--ink-2);
+}
+.tagline strong{color:var(--primary);font-weight:750}
+.nav-links{
+  display:flex;
+  align-items:center;
+  gap:12px;
+  font-size:13px;
+  font-weight:600;
+  flex-wrap:wrap;
+}
+.nav-btn{
+  background:none;border:none;padding:4px 2px;
+  color:var(--ink-2);font-size:13px;font-weight:600;
+}
+.nav-btn:hover{color:var(--primary)}
+.nav-gh{
+  color:var(--ink);text-decoration:none;
+  padding:5px 11px;
+  border:1px solid var(--border-strong);
+  border-radius:8px;
+  background:var(--surface);
+  white-space:nowrap;
+}
+.nav-gh:hover{border-color:var(--primary);color:var(--primary)}
+
+/* 2. Single Clean Import Strip */
+.import-bar{
+  margin-top:14px;
+  background:var(--surface);
+  border:1px solid var(--border);
+  border-radius:12px;
+  padding:12px 18px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:14px;
+  flex-wrap:wrap;
+  transition:border-color 0.15s ease, background-color 0.15s ease;
+}
+.import-bar.drag-over{
+  border-color:var(--primary);
+  border-style:dashed;
+  background:var(--primary-tint);
+}
+.import-left{display:flex;align-items:center;gap:12px;min-width:0;flex:1 1 360px}
+.step-num{
+  width:26px;height:26px;border-radius:999px;
+  background:var(--primary-tint);color:var(--primary);
+  font-size:13px;font-weight:800;
+  display:grid;place-items:center;flex:none;
+}
+.import-title{font-size:14.5px;font-weight:700;color:var(--ink)}
+.import-sub{font-size:12.5px;color:var(--muted);margin-top:1px}
+.import-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.btn-outline{
+  font-size:13px;font-weight:700;
+  color:var(--ink);background:var(--surface);
+  border:1px solid var(--border-strong);
+  border-radius:8px;padding:7px 13px;
+  white-space:nowrap;
+}
+.btn-outline:hover{border-color:var(--primary);color:var(--primary)}
+.btn-ghost{
+  font-size:13px;font-weight:650;
+  color:var(--primary);background:var(--primary-tint);
+  border:1px solid transparent;
+  border-radius:8px;padding:7px 13px;
+  white-space:nowrap;
+}
+.btn-ghost:hover{border-color:#bfd9ce}
+.btn-link-subtle{
+  background:none;border:none;padding:6px 4px;
+  font-size:12.5px;font-weight:600;color:var(--muted);
+  white-space:nowrap;
+}
+.btn-link-subtle:hover{color:var(--primary)}
+
+/* Parse Error Banner (hidden when no errors) */
+.error-banner{
+  margin-top:12px;
+  background:var(--danger-tint);
+  border:1px solid #ecc6be;
+  border-left:4px solid var(--danger);
+  border-radius:10px;
+  padding:11px 16px;
+  color:#6c2216;
+  font-size:13px;
+}
+.error-banner strong{color:var(--danger)}
+.error-banner ul{margin:5px 0 0;padding-left:18px}
+
+/* 3. Clean Typographic Accounting Strip */
+.metrics{
+  margin-top:12px;
+  background:var(--surface);
+  border:1px solid var(--border);
+  border-radius:12px;
+  padding:10px 18px;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  flex-wrap:wrap;
+}
+.metric-group{display:flex;align-items:center;gap:18px;flex-wrap:wrap}
+.metric{display:flex;align-items:baseline;gap:6px}
+.metric .k{font-size:12.5px;color:var(--muted);font-weight:600}
+.metric .v{font-size:18px;font-weight:800;color:var(--ink);font-variant-numeric:tabular-nums}
+.metric .sub{font-size:12px;color:var(--muted)}
+.metric.is-danger .v,.metric.is-danger .k{color:var(--danger)}
+.metric-sep{color:var(--border-strong);font-size:14px}
+.batch-status{
+  font-size:12.5px;font-weight:700;
+  display:flex;align-items:center;gap:7px;
+}
+.batch-status.incomplete{color:var(--danger)}
+.batch-status.complete{color:var(--primary)}
+.dot{width:7px;height:7px;border-radius:999px;display:inline-block;flex:none}
+.dot.danger{background:var(--danger)}
+.dot.ok{background:var(--primary)}
+
+/* 4. Asymmetric Workspace: Light Audit List (Left 44%) + Hero Dispatch Brief (Right 56%) */
+.grid{
+  margin-top:14px;
+  display:grid;
+  grid-template-columns:minmax(0,44%) minmax(0,1fr);
+  gap:16px;
+  align-items:stretch;
+}
+.card{
+  background:var(--surface);
+  border:1px solid var(--border);
+  border-radius:12px;
+  overflow:hidden;
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+}
+.card-head{
+  padding:11px 16px;
+  border-bottom:1px solid var(--border);
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:10px;
+  flex-wrap:wrap;
+}
+.card-label{
+  display:flex;align-items:center;gap:8px;
+  font-size:14px;font-weight:750;color:var(--ink);
+}
+.tabs{display:flex;gap:12px;flex-wrap:wrap}
+.tab{
+  background:none;border:none;padding:2px 0 4px;
+  font-size:12.5px;font-weight:650;
+  color:var(--muted);
+  border-bottom:2px solid transparent;
+  white-space:nowrap;
+}
+.tab:hover{color:var(--ink)}
+.tab.active{color:var(--primary);border-bottom-color:var(--primary);font-weight:750}
+.tab.has-alert{color:var(--danger)}
+.tab.has-alert.active{border-bottom-color:var(--danger)}
+
+/* Compact Scannable List */
+.list{padding:4px 16px 8px;flex:1}
+.row{
+  padding:10px 0;
+  border-bottom:1px solid #f0ece2;
+}
+.row:last-child{border-bottom:none}
+.row-title{
+  font-size:13.2px;font-weight:650;color:var(--ink);
+  line-height:1.4;
+  overflow-wrap:anywhere;
+}
+.row-meta{
+  margin-top:3px;
+  font-size:12px;color:var(--muted);
+  display:flex;align-items:center;gap:9px;flex-wrap:wrap;
+}
+.mono{font-family:Consolas,"SFMono-Regular",monospace;color:var(--ink-2)}
+.flag-bib{color:var(--warn);font-weight:700}
+.flag-danger{color:var(--danger);font-weight:700}
+.empty-state{
+  padding:22px 6px;
+  font-size:13px;color:var(--muted);
+  text-align:center;
+}
+
+/* Quiet Isolated Hold Block (ONLY red/danger accent in the workspace) */
+.hold-section{
+  margin:4px 16px 14px;
+  padding:11px 13px;
+  background:var(--danger-tint);
+  border-left:3px solid var(--danger);
+  border-radius:0 8px 8px 0;
+}
+.hold-head{
+  font-size:12.5px;font-weight:800;color:var(--danger);
+  margin-bottom:5px;
+}
+.hold-row{
+  font-size:12px;color:#5a261d;
+  display:flex;justify-content:space-between;gap:10px;
+  margin:4px 0;
+}
+.hold-row .reason{color:var(--danger);font-weight:700;white-space:nowrap}
+
+/* Right Hero: Clean Editorial Document Preview */
+.seg{
+  display:inline-flex;
+  background:var(--canvas);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:2px;
+  gap:2px;
+  flex-wrap:wrap;
+}
+.seg-btn{
+  background:none;border:none;
+  font-size:12px;font-weight:650;color:var(--ink-2);
+  padding:4px 10px;border-radius:6px;
+  white-space:nowrap;
+}
+.seg-btn.active{
+  background:var(--surface);
+  color:var(--ink);
+  font-weight:750;
+  box-shadow:0 1px 2px rgba(0,0,0,0.06);
+}
+.doc-wrap{padding:14px 16px 14px;flex:1;display:flex;flex-direction:column}
+.doc{
+  background:var(--surface-soft);
+  border:1px solid var(--border);
+  border-radius:10px;
+  padding:13px 16px;
+  font-size:12.8px;
+  color:var(--ink);
+  line-height:1.6;
+  flex:1;
+  max-height:480px;
+  overflow-y:auto;
+  overflow-wrap:anywhere;
+}
+.doc h3{margin:0 0 6px;font-size:14px;font-weight:800;color:var(--primary)}
+.doc p{margin:0 0 7px;color:var(--ink-2)}
+.doc .sec{margin:9px 0 4px;font-size:12.5px;font-weight:800;color:var(--ink)}
+.doc ul{margin:0;padding-left:18px;color:var(--ink-2)}
+.doc li{margin:3px 0}
+.doc .abs-snippet{
+  display:block;
+  font-size:11.6px;
+  color:var(--muted);
+  margin-top:1px;
+}
+.doc .warn-line{color:var(--warn);font-weight:650}
+.doc .danger-sec{margin:10px 0 4px;font-size:12.5px;font-weight:800;color:var(--danger)}
+.doc .danger-list{color:#6b2c20}
+
+/* Single Primary Focal CTA */
+.cta-bar{
+  margin-top:12px;
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+.btn-primary{
+  flex:1;
+  background:var(--primary);
+  color:#ffffff;
+  border:none;
+  border-radius:9px;
+  padding:10px 16px;
+  font-size:13.8px;
+  font-weight:750;
+  text-align:center;
+  transition:background-color 0.12s ease;
+}
+.btn-primary:hover{background:var(--primary-hover)}
+.btn-primary:disabled{opacity:0.45;cursor:not-allowed}
+.btn-dl{
+  background:var(--surface);
+  color:var(--ink);
+  border:1px solid var(--border-strong);
+  border-radius:9px;
+  padding:9px 15px;
+  font-size:13.2px;
+  font-weight:700;
+  white-space:nowrap;
+}
+.btn-dl:hover{border-color:var(--primary);color:var(--primary)}
+.btn-dl:disabled{opacity:0.45;cursor:not-allowed}
+.footnote{
+  margin-top:8px;
+  font-size:11.8px;
+  color:var(--muted);
+  display:flex;
+  justify-content:space-between;
+  gap:8px;
+  flex-wrap:wrap;
+}
+
+/* Quiet Footer */
+.footer{
+  margin-top:14px;
+  padding-top:12px;
+  border-top:1px solid var(--border);
+  display:flex;
+  justify-content:space-between;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  font-size:12px;
+  color:var(--muted);
+}
+.footer a{color:var(--ink-2);text-decoration:none;font-weight:600}
+.footer a:hover{color:var(--primary);text-decoration:underline}
+
+/* Clean Modal Dialog */
+.modal-backdrop{
+  position:fixed;inset:0;
+  background:rgba(18,36,30,0.45);
+  display:grid;place-items:center;
+  padding:16px;z-index:100;
+}
+.modal-backdrop[hidden]{display:none}
+.modal{
+  background:var(--surface);
+  border:1px solid var(--border-strong);
+  border-radius:14px;
+  max-width:660px;width:100%;
+  max-height:85vh;
+  display:flex;flex-direction:column;
+  box-shadow:0 18px 45px rgba(15,35,28,0.18);
+}
+.modal-head{
+  padding:14px 18px;
+  border-bottom:1px solid var(--border);
+  display:flex;justify-content:space-between;align-items:center;
+}
+.modal-head h2{margin:0;font-size:15.5px;font-weight:800;color:var(--ink)}
+.modal-close{
+  background:none;border:none;font-size:20px;line-height:1;
+  color:var(--muted);padding:4px 8px;
+}
+.modal-body{
+  padding:14px 18px 18px;
+  overflow-y:auto;
+  font-size:13.2px;
+  color:var(--ink-2);
+}
+.modal-body pre{
+  background:var(--surface-soft);
+  border:1px solid var(--border);
+  border-radius:8px;
+  padding:11px 13px;
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  font-family:inherit;
+  font-size:12.4px;
+  line-height:1.58;
+  color:var(--ink);
+}
+.paste-area{
+  width:100%;min-height:180px;
+  border:1px solid var(--border-strong);
+  border-radius:8px;
+  padding:10px 12px;
+  font-family:Consolas,monospace;
+  font-size:12.5px;
+  color:var(--ink);
+  resize:vertical;
+}
+.modal-actions{
+  margin-top:12px;
+  display:flex;justify-content:flex-end;gap:10px;
+}
+
+/* Responsive Mobile Layout (zero horizontal overflow on 390px) */
+@media (max-width: 900px){
+  .page{padding:14px 14px 22px}
+  .header{flex-direction:column;align-items:flex-start}
+  .title-group{flex:none;width:100%}
+  .title-group h1{font-size:20px}
+  .import-bar{flex-direction:column;align-items:stretch;padding:12px 14px}
+  .import-left{flex:none;width:100%;align-items:flex-start}
+  .import-actions{width:100%}
+  .metrics{padding:10px 14px}
+  .metric-group{gap:8px 12px}
+  .grid{grid-template-columns:minmax(0,1fr)}
+  .card-head{padding:10px 14px}
+  .list{padding:4px 14px 8px}
+  .hold-section{margin:4px 14px 12px}
+  .doc-wrap{padding:12px 14px}
+  .doc{max-height:none}
+  .cta-bar{flex-direction:column;align-items:stretch}
+  .hold-row{flex-direction:column;gap:2px}
+}
+
+</style>
+</head>
+<body>
+<div class="page">
+  <header class="header">
+    <div class="title-group">
+      <h1>藥師文獻分流交辦工具</h1>
+      <p class="tagline"><strong>去重、算筆數、抓缺件交給本機程式硬算；讀懂臨床意義才交給 AI。</strong></p>
+    </div>
+    <nav class="nav-links" aria-label="工具說明與外部連結">
+      <button type="button" class="nav-btn" id="btn-help">怎麼從 PubMed 匯出</button>
+      <button type="button" class="nav-btn" id="btn-qc">演講範本（P13 QC）</button>
+      <a class="nav-gh" href="https://github.com/b0807249/med-info-triage-kit" target="_blank" rel="noopener noreferrer" id="gh-repo-link">GitHub 原始碼</a>
+    </nav>
+  </header>
+
+  <section class="import-bar" id="import-bar" aria-label="匯入 PubMed 文獻檔">
+    <div class="import-left">
+      <span class="step-num" aria-hidden="true">1</span>
+      <div>
+        <div class="import-title">匯入 PubMed 文獻檔（.nbib / .txt，可一次多檔合併）</div>
+        <div class="import-sub">僅收公開文獻 · 全程於瀏覽器本機解析，零上傳、可離線執行</div>
+      </div>
+    </div>
+    <div class="import-actions">
+      <input type="file" id="file-input" accept=".nbib,.txt,text/plain" multiple hidden>
+      <button type="button" class="btn-outline" id="btn-choose-file">選擇檔案</button>
+      <button type="button" class="btn-ghost" id="btn-demo">已載入公開範例（8 筆）</button>
+      <button type="button" class="btn-link-subtle" id="btn-paste-open">或直接貼上文字</button>
+    </div>
+  </section>
+
+  <div class="error-banner" id="error-banner" role="alert" hidden></div>
+
+  <section class="metrics" id="metrics-bar" aria-label="分流筆數守恆帳目"></section>
+
+  <main class="grid">
+    <section class="card" aria-label="核對分流明細">
+      <div class="card-head">
+        <div class="card-label"><span class="step-num" aria-hidden="true">2</span>核對分流明細</div>
+        <div class="tabs" id="tabs-wrap" role="tablist"></div>
+      </div>
+      <div class="list" id="list-body"></div>
+      <div class="hold-section" id="hold-summary" hidden></div>
+    </section>
+
+    <section class="card" aria-label="帶走繁中交辦包">
+      <div class="card-head">
+        <div class="card-label"><span class="step-num" aria-hidden="true">3</span>帶走繁中交辦包</div>
+        <div class="seg" id="seg-wrap" role="group" aria-label="選擇臨床交辦任務"></div>
+      </div>
+      <div class="doc-wrap">
+        <div class="doc" id="doc-preview"></div>
+        <div class="cta-bar">
+          <button type="button" class="btn-primary" id="btn-copy">複製交辦包（可直接貼入 ChatGPT / Claude / Gemini）</button>
+          <button type="button" class="btn-dl" id="btn-download">下載 .md</button>
+        </div>
+        <div class="footnote">
+          <span>複製後自行貼入聊天 AI 屬外部送出，請僅使用公開文獻。</span>
+          <span id="strip-stat"></span>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <span><a href="./med-info-triage-offline.html" download="med-info-triage-offline.html">下載單檔離線版（.html）</a> · <a href="./samples/demo_pubmed_8records.nbib" download="demo_pubmed_8records.nbib">下載範例 .nbib</a> · MIT License</span>
+    <span><a href="https://jackyhuangmd.com/" target="_blank" rel="noopener noreferrer">Jacky Huang（jackyhuangmd.com）</a> · <a href="https://lab.jackyhuangmd.com/" target="_blank" rel="noopener noreferrer">AI 腸識</a></span>
+  </footer>
+</div>
+
+<div class="modal-backdrop" id="modal-backdrop" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-head">
+      <h2 id="modal-title"></h2>
+      <button type="button" class="modal-close" id="modal-close" aria-label="關閉">×</button>
+    </div>
+    <div class="modal-body" id="modal-body"></div>
+  </div>
+</div>
+
+<script>
+(function(){
+'use strict';
+// --- src/parser.mjs ---
+// Deterministic PubMed tagged format (.nbib / .txt) parser
+// Pure offline browser & Node compatible; zero external dependencies.
+
+const TAG_LINE_RE = /^([A-Z]{2,4})\s{0,2}-\s?(.*)$/;
+const CONT_LINE_RE = /^\s{2,}(.+)$/;
+const YEAR_RE = /\b((?:19|20)\d{2})\b/;
+
+// Known PubMed/MEDLINE tags used strictly for format recognition
+const KNOWN_PUBMED_TAGS = new Set([
+  'PMID', 'OWN', 'STAT', 'DCOM', 'LR', 'IS', 'VI', 'IP', 'DP', 'TI', 'PG',
+  'LID', 'AB', 'CI', 'FAU', 'AU', 'AD', 'LA', 'PT', 'DEP', 'PL', 'TA', 'JT',
+  'JID', 'RN', 'SB', 'MH', 'PMC', 'OTO', 'OT', 'COIS', 'EDAT', 'MHDA', 'CRDT',
+  'PHST', 'AID', 'PST', 'SO', 'GR', 'CN', 'FIR', 'IR', 'CIN', 'CON', 'EIN',
+  'CRI', 'TT', 'BTI', 'PB', 'CTI', 'FED', 'ED', 'SI', 'RF', 'GN', 'OAB', 'MID'
+]);
+
+// Core tags kept in the clean clinical dispatch pack (everything else is counted as stripped machine noise)
+const KEPT_CORE_TAGS = new Set(['PMID', 'TI', 'AB', 'TA', 'JT', 'DP', 'AU', 'LID', 'AID', 'PT']);
+
+function normalizeText(str) {
+  return String(str || '').replace(/\s+/g, ' ').trim();
+}
+
+function finalizeRecord(rawFields, meta) {
+  const pmids = (rawFields.PMID || []).map((v) => v.trim()).filter(Boolean);
+  const pmid = pmids.length > 0 ? pmids[0] : '';
+  const duplicatePmidInRecord = pmids.length > 1;
+
+  const title = normalizeText((rawFields.TI || []).join(' '));
+  const abstractBlocks = (rawFields.AB || []).map((b) => normalizeText(b)).filter(Boolean);
+  const abstract = abstractBlocks.join('\n');
+
+  const journalAbbr = normalizeText((rawFields.TA || [])[0] || '');
+  const journalFull = normalizeText((rawFields.JT || [])[0] || '');
+  const journal = journalAbbr || journalFull;
+
+  const pubDate = normalizeText((rawFields.DP || [])[0] || '');
+  const soLine = normalizeText((rawFields.SO || [])[0] || '');
+  const yearMatch = pubDate.match(YEAR_RE) || soLine.match(YEAR_RE);
+  const year = yearMatch ? yearMatch[1] : '';
+
+  const authors = (rawFields.AU || []).map(normalizeText).filter(Boolean);
+  const pubTypes = (rawFields.PT || []).map(normalizeText).filter(Boolean);
+
+  const idCandidates = [...(rawFields.LID || []), ...(rawFields.AID || [])];
+  let doi = '';
+  for (const cand of idCandidates) {
+    const m = cand.match(/(\S+)\s*\[doi\]/i);
+    if (m) {
+      doi = m[1].trim();
+      break;
+    }
+  }
+
+  let strippedTagsCount = 0;
+  for (const [tag, vals] of Object.entries(rawFields)) {
+    if (!KEPT_CORE_TAGS.has(tag)) {
+      strippedTagsCount += vals.length;
+    }
+  }
+
+  return {
+    sourceFile: meta.sourceFile,
+    fileRecordIndex: meta.fileRecordIndex,
+    pmid,
+    allPmids: pmids,
+    duplicatePmidInRecord,
+    title,
+    abstract,
+    journal,
+    journalFull,
+    pubDate,
+    year,
+    authors,
+    doi,
+    pubTypes,
+    rawChars: meta.rawChars,
+    strippedTagsCount,
+  };
+}
+
+/**
+ * Parses a PubMed Citation Manager (.nbib) or PubMed tagged text (.txt) file.
+ * Fails closed on empty or non-PubMed input instead of silently returning 0 valid items.
+ */
+function parsePubMedTagged(text, sourceFile = 'input.nbib') {
+  const raw = String(text ?? '').replace(/^\uFEFF/, '');
+  const rawChars = raw.length;
+
+  if (!raw.trim()) {
+    return {
+      sourceFile,
+      records: [],
+      rawChars,
+      error: '檔案內容為空，無法解析。',
+    };
+  }
+
+  // Quick fail-closed guards for obviously unsupported file payloads
+  const head = raw.trimStart().slice(0, 200);
+  if (head.startsWith('%PDF-') || /^<!doctype\s+html|^<html\b/i.test(head)) {
+    return {
+      sourceFile,
+      records: [],
+      rawChars,
+      error: '偵測到非 PubMed 標籤格式（例如 PDF 或網頁檔），請從 PubMed 點 Save → Format 選 PubMed 或 Citation Manager (.nbib) 匯出。',
+    };
+  }
+
+  const lines = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
+
+  const records = [];
+  let currentFields = null;
+  let lastTag = null;
+  let currentRawChars = 0;
+  let recognizedTagLines = 0;
+  let nonEmptyLines = 0;
+  let unrecognizedLines = 0;
+
+  function flushCurrent() {
+    if (!currentFields) return;
+    if (Object.keys(currentFields).length > 0) {
+      records.push(
+        finalizeRecord(currentFields, {
+          sourceFile,
+          fileRecordIndex: records.length + 1,
+          rawChars: currentRawChars,
+        })
+      );
+    }
+    currentFields = null;
+    lastTag = null;
+    currentRawChars = 0;
+  }
+
+  for (const line of lines) {
+    if (!line.trim()) {
+      flushCurrent();
+      continue;
+    }
+
+    nonEmptyLines += 1;
+
+    // Continuation line (6 spaces officially, >=2 spaces tolerated)
+    if (lastTag && currentFields && CONT_LINE_RE.test(line)) {
+      const m = line.match(CONT_LINE_RE);
+      const arr = currentFields[lastTag];
+      arr[arr.length - 1] = `${arr[arr.length - 1]} ${m[1].trim()}`;
+      currentRawChars += line.length + 1;
+      continue;
+    }
+
+    const tagMatch = line.match(TAG_LINE_RE);
+    if (tagMatch && KNOWN_PUBMED_TAGS.has(tagMatch[1])) {
+      const tag = tagMatch[1];
+      const value = tagMatch[2].trim();
+      recognizedTagLines += 1;
+
+      // Start new record if PMID appears and current record already has PMID or TI
+      if (
+        tag === 'PMID' &&
+        currentFields &&
+        ((currentFields.PMID && currentFields.PMID.length > 0) ||
+          (currentFields.TI && currentFields.TI.length > 0))
+      ) {
+        flushCurrent();
+      }
+
+      if (!currentFields) {
+        currentFields = Object.create(null);
+      }
+      if (!currentFields[tag]) {
+        currentFields[tag] = [];
+      }
+      currentFields[tag].push(value);
+      lastTag = tag;
+      currentRawChars += line.length + 1;
+      continue;
+    }
+
+    unrecognizedLines += 1;
+  }
+
+  flushCurrent();
+
+  if (recognizedTagLines === 0 || records.length === 0) {
+    return {
+      sourceFile,
+      records: [],
+      rawChars,
+      error: '無法解析為 PubMed .nbib 或 PubMed 標籤格式（.txt），未計入成功處理。請確認匯出格式為 PubMed 或 Citation Manager (.nbib)。',
+    };
+  }
+
+  // If more than half of non-empty lines are unrecognized garbage (e.g., unstructured prose with one accidental tag-like line)
+  if (unrecognizedLines > 0 && recognizedTagLines < unrecognizedLines && records.length === 1 && !records[0].pmid && !records[0].title) {
+    return {
+      sourceFile,
+      records: [],
+      rawChars,
+      error: '檔案大部分內容不符 PubMed 標籤格式，已拒絕解析（避免誤計為成功）。',
+    };
+  }
+
+  return {
+    sourceFile,
+    records,
+    rawChars,
+    unrecognizedLines,
+    error: null,
+  };
+}
+
+// --- src/triage.mjs ---
+// Deterministic PMID triage, exact deduplication, conflict isolation & accounting gate
+// Accounting invariant: totalInput === duplicates.length + actionable.length + heldCount
+// where heldCount === pending.length + conflicts.length
+
+const POSITIVE_INT_PMID_RE = /^[1-9]\d*$/;
+function isValidPmidFormat(pmid) {
+  return typeof pmid === 'string' && POSITIVE_INT_PMID_RE.test(pmid.trim());
+}
+
+function normCompare(str) {
+  return String(str || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function recordSignature(rec) {
+  return [
+    normCompare(rec.title),
+    normCompare(rec.abstract),
+    normCompare(rec.journal),
+    normCompare(rec.year),
+  ].join('\u001f');
+}
+
+function detectDiffFields(group) {
+  const fields = [
+    ['title', '標題'],
+    ['abstract', '摘要'],
+    ['journal', '期刊'],
+    ['year', '年份'],
+  ];
+  const diffs = [];
+  for (const [key, label] of fields) {
+    const vals = new Set(group.map((r) => normCompare(r[key])));
+    if (vals.size > 1) {
+      diffs.push(label);
+    }
+  }
+  return diffs;
+}
+
+/**
+ * Processes one or more { name, text } PubMed files deterministically.
+ * Implements partial blocking: valid unique records enter `actionable`,
+ * while missing-field and conflicting-PMID records are isolated into `pending` / `conflicts`.
+ */
+function triageFiles(files) {
+  const inputFiles = Array.isArray(files) ? files : [];
+  const parseErrors = [];
+  const allParsed = [];
+  let totalRawChars = 0;
+  let totalStrippedTags = 0;
+
+  for (const f of inputFiles) {
+    const name = f?.name || 'unnamed.nbib';
+    const res = parsePubMedTagged(f?.text ?? '', name);
+    totalRawChars += res.rawChars || 0;
+    if (res.error) {
+      parseErrors.push({ sourceFile: name, reason: res.error });
+      continue;
+    }
+    for (const rec of res.records) {
+      const globalIndex = allParsed.length + 1;
+      totalStrippedTags += rec.strippedTagsCount || 0;
+      allParsed.push({ ...rec, globalIndex });
+    }
+  }
+
+  const pending = [];
+  const validCandidates = [];
+
+  for (const rec of allParsed) {
+    if (rec.duplicatePmidInRecord) {
+      pending.push({
+        ...rec,
+        holdType: 'pending',
+        code: 'MULTI_PMID_IN_RECORD',
+        reason: `單筆紀錄含多組 PMID（${rec.allPmids.join('、')}），待人工確認`,
+      });
+      continue;
+    }
+    if (!rec.pmid) {
+      pending.push({
+        ...rec,
+        holdType: 'pending',
+        code: 'MISSING_PMID',
+        reason: '缺 PMID 識別碼',
+      });
+      continue;
+    }
+    if (!isValidPmidFormat(rec.pmid)) {
+      pending.push({
+        ...rec,
+        holdType: 'pending',
+        code: 'INVALID_PMID',
+        reason: `PMID 格式不符（${rec.pmid}，須為正整數）`,
+      });
+      continue;
+    }
+    if (!rec.title) {
+      pending.push({
+        ...rec,
+        holdType: 'pending',
+        code: 'MISSING_TITLE',
+        reason: '缺文獻標題（TI）',
+      });
+      continue;
+    }
+
+    validCandidates.push({
+      ...rec,
+      pmidFormatStatus: '格式符合',
+    });
+  }
+
+  // Group valid candidates by exact PMID string (preserving encounter order)
+  const byPmid = new Map();
+  for (const rec of validCandidates) {
+    if (!byPmid.has(rec.pmid)) {
+      byPmid.set(rec.pmid, []);
+    }
+    byPmid.get(rec.pmid).push(rec);
+  }
+
+  const actionable = [];
+  const duplicates = [];
+  const conflicts = [];
+  const conflictGroups = [];
+
+  for (const [pmid, group] of byPmid.entries()) {
+    if (group.length === 1) {
+      const only = group[0];
+      const bibOnly = !only.abstract || only.abstract.trim().length === 0;
+      actionable.push({
+        ...only,
+        bibOnly,
+        foldedCopyIndices: [],
+        foldedCopies: [],
+      });
+      continue;
+    }
+
+    const sigs = new Set(group.map(recordSignature));
+    if (sigs.size === 1) {
+      // Exact identical duplicates -> keep first, fold remaining with exact trace
+      const [kept, ...rest] = group;
+      const bibOnly = !kept.abstract || kept.abstract.trim().length === 0;
+      const foldedCopyIndices = rest.map((r) => r.globalIndex);
+      actionable.push({
+        ...kept,
+        bibOnly,
+        foldedCopyIndices,
+        foldedCopies: rest.map((r) => ({
+          globalIndex: r.globalIndex,
+          sourceFile: r.sourceFile,
+          fileRecordIndex: r.fileRecordIndex,
+        })),
+      });
+      for (const dup of rest) {
+        duplicates.push({
+          ...dup,
+          keptGlobalIndex: kept.globalIndex,
+          keptSourceFile: kept.sourceFile,
+        });
+      }
+    } else {
+      // Same PMID, conflicting content -> isolate ALL records in this group, NEVER auto-overwrite
+      const diffFields = detectDiffFields(group);
+      const diffLabel = diffFields.length > 0 ? `${diffFields.join('、')}欄位不一致` : '內容欄位不一致';
+      const groupIndices = group.map((r) => r.globalIndex);
+      conflictGroups.push({
+        pmid,
+        diffFields,
+        diffLabel,
+        recordIndices: groupIndices,
+        records: group,
+      });
+      for (const rec of group) {
+        conflicts.push({
+          ...rec,
+          holdType: 'conflict',
+          code: 'PMID_CONTENT_CONFLICT',
+          diffFields,
+          reason: `同 PMID ${pmid}（${diffLabel}），待人工確認、不自動覆蓋`,
+          peerIndices: groupIndices.filter((i) => i !== rec.globalIndex),
+        });
+      }
+    }
+  }
+
+  const totalInput = allParsed.length;
+  const heldCount = pending.length + conflicts.length;
+  const bibOnlyCount = actionable.filter((r) => r.bibOnly).length;
+
+  // Hard accounting assertion: mutually exclusive partition, zero records lost
+  const accountingBalanced = totalInput === duplicates.length + actionable.length + heldCount;
+  if (!accountingBalanced) {
+    throw new Error(
+      `Accounting invariant violated: totalInput=${totalInput}, duplicates=${duplicates.length}, actionable=${actionable.length}, held=${heldCount}`
+    );
+  }
+
+  const isFullyComplete = totalInput > 0 && heldCount === 0 && parseErrors.length === 0;
+
+  return {
+    fileNames: inputFiles.map((f) => f?.name || 'unnamed.nbib'),
+    parseErrors,
+    totalInput,
+    totalRawChars,
+    totalStrippedTags,
+    actionable,
+    bibOnlyCount,
+    duplicates,
+    pending,
+    conflicts,
+    conflictGroups,
+    heldCount,
+    accountingBalanced,
+    isFullyComplete,
+  };
+}
+
+// --- src/dispatch.mjs ---
+// Traditional Chinese clinical pharmacy AI dispatch pack builder & P13 QC template
+const TASK_PRESETS = {
+  morning: {
+    key: 'morning',
+    label: '晨會新文獻',
+    docTitle: '藥局晨會新文獻分流交辦包',
+    objective: '依臨床結局重要性排序，先列「必讀」再列「背景參考」；每篇限 3 行重點，並附上 PMID 與摘要原文依據。',
+    outputFormat: '請分為【必讀】與【背景參考】兩區，每篇包含：(1) 臨床重點一句話、(2) 主要數字與研究設計、(3) 來源 PMID 與依據句。',
+  },
+  safety: {
+    key: 'safety',
+    label: '藥品安全',
+    docTitle: '藥品安全與交互作用檢核交辦包',
+    objective: '優先整理不良反應、藥物交互作用、劑量調整與禁用族群，清楚區分隨機試驗、觀察研究與病例報告。',
+    outputFormat: '請逐篇列出：(1) 安全訊號或交互作用對象、(2) 發生率或風險比（原文未寫請留白）、(3) 對藥師調劑／衛教的具體影響、(4) 來源 PMID。',
+  },
+  guideline: {
+    key: 'guideline',
+    label: '指引對照',
+    docTitle: '臨床指引對照與用藥變動交辦包',
+    objective: '逐篇評估這批文獻是否改變現行臨床常規用藥決策，寫明適用族群、主要結局與尚未解決的限制。',
+    outputFormat: '請逐篇列出：(1) 可能改變或強化哪項臨床做法、(2) 適用病人條件與限制、(3) 需進一步查證的缺口、(4) 來源 PMID。',
+  },
+};
+const FIXED_GUARDRAILS = [
+  '數字缺值保持空白或寫「摘要未載明」，禁止補零或自行推估。',
+  '標記「僅書目（無摘要）」的文獻只能列書目，禁止從標題推論研究結果或臨床建議。',
+  '「獨立待補／衝突清單」中的紀錄尚未確認，禁止混入已完成摘要或計入總完成篇數。',
+  '每條結論都必須對應下方提供的 PMID；無法從下方摘要確認的細節請直接標註「原文未提」。',
+];
+const P13_QC_TEMPLATE = `# AI 摘要品質抽查題（P13 配對對照測試範本）
+
+用途：在正式交辦整批新文獻前，先丟兩篇你「自己已經知道結論差異」的公開試驗摘要，測試該聊天 AI 是否會混淆結局、漏掉限制或看標題腦補。
+
+請複製以下提示，並貼上兩篇已知結論對照的公開文獻摘要（例如：血小板功能替代指標試驗 OCLA vs 臨床胃腸／心血管結局隨機試驗 COGENT）：
+
+---
+以下提供兩篇關於 clopidogrel 併用 omeprazole 的公開研究摘要。請只根據我貼上的文字回答：
+1. 兩篇各自測量的主要終點（primary endpoint）是什麼？哪一篇看的是檢驗指標，哪一篇看的是實際臨床事件？
+2. 兩篇在「心血管事件」上的結論與信賴區間（若有提供）為何？若有因提前終止或樣本數不足造成的解讀限制，請直接指出。
+3. 若摘要裡沒有提到的數字，請寫「原文未載明」，不要用你記憶中的其他年份資料補寫。
+
+【文獻 A】（貼上第一篇摘要與 PMID）
+【文獻 B】（貼上第二篇摘要與 PMID）
+---`;
+function buildDispatchPack(result, taskKey = 'morning') {
+  const preset = TASK_PRESETS[taskKey] || TASK_PRESETS.morning;
+  const lines = [];
+
+  lines.push(`# ${preset.docTitle}`);
+  lines.push('');
+  lines.push(`【任務】${preset.objective}`);
+  lines.push(`【輸出格式】${preset.outputFormat}`);
+  lines.push('【固定護欄】');
+  for (const rule of FIXED_GUARDRAILS) {
+    lines.push(`- ${rule}`);
+  }
+  lines.push('');
+
+  const statusLine = result.isFullyComplete
+    ? '批次狀態：本批無待補或衝突紀錄。'
+    : `批次狀態：本批尚有 ${result.heldCount} 筆待補／衝突紀錄（未達全部完成），已獨立列於第二節。`;
+
+  lines.push(
+    `【本機分流帳目】輸入總數 ${result.totalInput} ＝ 折疊副本 ${result.duplicates.length} ＋ 可交辦 ${result.actionable.length}（含僅書目 ${result.bibOnlyCount}）＋ 待補／衝突 ${result.heldCount}`
+  );
+  lines.push(statusLine);
+  lines.push('');
+
+  lines.push(`## 一、可交辦文獻（${result.actionable.length} 筆）`);
+  lines.push('');
+
+  if (result.actionable.length === 0) {
+    lines.push('（目前沒有可交辦文獻；請先處理下方待補／衝突清單或重新匯入有效 PubMed 檔案。）');
+    lines.push('');
+  } else {
+    result.actionable.forEach((rec, idx) => {
+      const metaBits = [];
+      if (rec.journal) metaBits.push(rec.journal);
+      if (rec.year) metaBits.push(rec.year);
+      if (rec.authors && rec.authors.length > 0) {
+        metaBits.push(rec.authors.length > 1 ? `${rec.authors[0]} et al.` : rec.authors[0]);
+      }
+      const metaStr = metaBits.length > 0 ? `（${metaBits.join(' · ')}）` : '';
+      const bibTag = rec.bibOnly ? ' [僅書目・無摘要]' : '';
+
+      lines.push(`### ${idx + 1}. [PMID ${rec.pmid}] ${rec.title}${bibTag}`);
+      if (metaStr) {
+        lines.push(`出處：${metaStr}${rec.doi ? ` · DOI: ${rec.doi}` : ''}`);
+      } else if (rec.doi) {
+        lines.push(`DOI: ${rec.doi}`);
+      }
+      if (rec.foldedCopyIndices.length > 0) {
+        lines.push(`去重紀錄：已折疊完全相同副本（原始列 ${rec.foldedCopyIndices.map((n) => `#${n}`).join('、')}）`);
+      }
+
+      if (rec.bibOnly) {
+        lines.push('摘要：[僅書目・無摘要，補回摘要前禁止推論研究結果或臨床建議]');
+      } else {
+        lines.push('摘要正文：');
+        lines.push(rec.abstract);
+      }
+      lines.push('');
+    });
+  }
+
+  if (result.heldCount > 0) {
+    lines.push(`## 二、獨立待補／衝突清單（共 ${result.heldCount} 筆紀錄，未納入上方主清單）`);
+    lines.push('');
+    lines.push('以下紀錄因缺識別碼或欄位衝突已由本機程式隔離，請人工核對後另行處理，勿計入本次已完成：');
+    lines.push('');
+
+    for (const item of result.pending) {
+      const titlePreview = item.title || '（無標題）';
+      lines.push(`- 紀錄 #${item.globalIndex}（${item.sourceFile}）：${item.reason}｜${titlePreview}`);
+    }
+
+    for (const grp of result.conflictGroups) {
+      const idxList = grp.recordIndices.map((n) => `#${n}`).join('、');
+      lines.push(`- 紀錄 ${idxList}：同 PMID ${grp.pmid}，${grp.diffLabel}（待人工確認，未自動覆蓋）`);
+      for (const r of grp.records) {
+        lines.push(`  - #${r.globalIndex}（${r.sourceFile}）：${r.title || '（無標題）'}`);
+      }
+    }
+    lines.push('');
+  }
+
+  const text = lines.join('\n');
+  return {
+    taskKey: preset.key,
+    docTitle: preset.docTitle,
+    text,
+    packChars: text.length,
+    rawChars: result.totalRawChars,
+    strippedTagsCount: result.totalStrippedTags,
+  };
+}
+
+// --- src/samples.mjs ---
+// Verified public clinical trial demo dataset in authentic PubMed .nbib format.
+// Zero PHI, zero unpublished research, zero hospital internal data.
+// Exact accounting: 8 records = 2 exact duplicates + 3 actionable (incl. 1 bib-only) + 3 held (1 missing PMID + 2 conflicting records).
+const DEMO_FILENAME = 'demo_pubmed_8records.nbib';
+const DEMO_NBIB_TEXT = `PMID- 33567185
+OWN - NLM
+STAT- MEDLINE
+DCOM- 20210412
+LR  - 20230502
+IS  - 1533-4406 (Electronic)
+VI  - 384
+IP  - 11
+DP  - 2021 Mar 18
+TI  - Once-Weekly Semaglutide in Adults with Overweight or Obesity.
+PG  - 989-1002
+LID - 10.1056/NEJMoa2032183 [doi]
+AB  - BACKGROUND: Obesity is a global health challenge with few pharmacologic options.
+      Whether adults with obesity can achieve weight loss with once-weekly semaglutide
+      at a dose of 2.4 mg as an adjunct to lifestyle intervention has not been confirmed.
+      METHODS: In this double-blind trial, we enrolled 1961 adults with a body-mass
+      index of 30 or greater (or >=27 in persons with >=1 weight-related coexisting
+      condition), who did not have diabetes, and randomly assigned them in a 2:1 ratio
+      to 68 weeks of treatment with once-weekly subcutaneous semaglutide (2.4 mg) or
+      placebo, plus lifestyle intervention.
+      RESULTS: The mean change in body weight from baseline to week 68 was -14.9% in
+      the semaglutide group as compared with -2.4% with placebo (estimated treatment
+      difference, -12.4 percentage points; 95% CI, -13.4 to -11.5; P<0.001). Nausea
+      and diarrhea were the most common adverse events with semaglutide.
+      CONCLUSIONS: In participants with overweight or obesity, 2.4 mg of semaglutide
+      once weekly plus lifestyle intervention was associated with sustained, clinically
+      relevant reduction in body weight (STEP 1).
+FAU - Wilding, John P H
+AU  - Wilding JPH
+AD  - Department of Cardiovascular and Metabolic Medicine, University of Liverpool, Liverpool, United Kingdom.
+FAU - Batterham, Rachel L
+AU  - Batterham RL
+AD  - Centre for Obesity Research, University College London, London, United Kingdom.
+PT  - Clinical Trial, Phase III
+PT  - Journal Article
+PT  - Multicenter Study
+PT  - Randomized Controlled Trial
+TA  - N Engl J Med
+JT  - The New England journal of medicine
+MH  - Adult
+MH  - Body Mass Index
+MH  - Double-Blind Method
+MH  - Glucagon-Like Peptide-1 Receptor Agonists/therapeutic use
+MH  - Humans
+MH  - Obesity/drug therapy
+SO  - N Engl J Med. 2021 Mar 18;384(11):989-1002.
+
+PMID- 37952131
+OWN - NLM
+STAT- MEDLINE
+DCOM- 20231215
+LR  - 20240201
+IS  - 1533-4406 (Electronic)
+VI  - 389
+IP  - 24
+DP  - 2023 Dec 14
+TI  - Semaglutide and Cardiovascular Outcomes in Obesity without Diabetes.
+PG  - 2221-2232
+LID - 10.1056/NEJMoa2307563 [doi]
+AB  - BACKGROUND: Semaglutide, a glucagon-like peptide-1 receptor agonist, has been
+      shown to reduce the risk of adverse cardiovascular events in patients with
+      diabetes. Whether semaglutide can reduce cardiovascular risk associated with
+      overweight and obesity in the absence of diabetes is unknown.
+      METHODS: In a multicenter, double-blind, randomized, placebo-controlled,
+      event-driven superiority trial, we enrolled 17,604 patients aged 45 years or
+      older with preexisting cardiovascular disease and a body-mass index of 27 or
+      greater but no history of diabetes to receive once-weekly subcutaneous
+      semaglutide 2.4 mg or placebo.
+      RESULTS: A primary cardiovascular end-point event (composite of death from
+      cardiovascular causes, nonfatal myocardial infarction, or nonfatal stroke)
+      occurred in 569 of 8803 patients (6.5%) in the semaglutide group and in 701 of
+      8801 patients (8.0%) in the placebo group (hazard ratio, 0.80; 95% CI, 0.72 to
+      0.90; P<0.001). Adverse events leading to permanent discontinuation occurred in
+      16.6% in the semaglutide group and 8.2% in the placebo group.
+      CONCLUSIONS: In patients with preexisting cardiovascular disease and overweight
+      or obesity but without diabetes, weekly subcutaneous semaglutide 2.4 mg was
+      superior to placebo in reducing the incidence of major adverse cardiovascular
+      events (SELECT).
+FAU - Lincoff, A Michael
+AU  - Lincoff AM
+AD  - Department of Cardiovascular Medicine, Cleveland Clinic, Cleveland, OH, USA.
+PT  - Clinical Trial, Phase III
+PT  - Journal Article
+PT  - Multicenter Study
+PT  - Randomized Controlled Trial
+TA  - N Engl J Med
+JT  - The New England journal of medicine
+MH  - Cardiovascular Diseases/prevention & control
+MH  - Glucagon-Like Peptide-1 Receptor Agonists/therapeutic use
+MH  - Humans
+MH  - Obesity/complications
+SO  - N Engl J Med. 2023 Dec 14;389(24):2221-2232.
+
+PMID- 20925534
+OWN - NLM
+STAT- MEDLINE
+DCOM- 20101201
+IS  - 1533-4406 (Electronic)
+VI  - 363
+IP  - 20
+DP  - 2010 Nov 11
+TI  - Clopidogrel with or without Omeprazole in Coronary Artery Disease.
+PG  - 1909-1917
+LID - 10.1056/NEJMoa1007964 [doi]
+FAU - Bhatt, Deepak L
+AU  - Bhatt DL
+AD  - VA Boston Healthcare System and Brigham and Women's Hospital, Boston, MA, USA.
+PT  - Clinical Trial, Phase III
+PT  - Journal Article
+PT  - Multicenter Study
+PT  - Randomized Controlled Trial
+TA  - N Engl J Med
+JT  - The New England journal of medicine
+MH  - Clopidogrel/therapeutic use
+MH  - Coronary Artery Disease/drug therapy
+MH  - Omeprazole/therapeutic use
+SO  - N Engl J Med. 2010 Nov 11;363(20):1909-1917.
+
+PMID- 33567185
+OWN - NLM
+STAT- MEDLINE
+DCOM- 20210412
+LR  - 20230502
+IS  - 1533-4406 (Electronic)
+VI  - 384
+IP  - 11
+DP  - 2021 Mar 18
+TI  - Once-Weekly Semaglutide in Adults with Overweight or Obesity.
+PG  - 989-1002
+LID - 10.1056/NEJMoa2032183 [doi]
+AB  - BACKGROUND: Obesity is a global health challenge with few pharmacologic options.
+      Whether adults with obesity can achieve weight loss with once-weekly semaglutide
+      at a dose of 2.4 mg as an adjunct to lifestyle intervention has not been confirmed.
+      METHODS: In this double-blind trial, we enrolled 1961 adults with a body-mass
+      index of 30 or greater (or >=27 in persons with >=1 weight-related coexisting
+      condition), who did not have diabetes, and randomly assigned them in a 2:1 ratio
+      to 68 weeks of treatment with once-weekly subcutaneous semaglutide (2.4 mg) or
+      placebo, plus lifestyle intervention.
+      RESULTS: The mean change in body weight from baseline to week 68 was -14.9% in
+      the semaglutide group as compared with -2.4% with placebo (estimated treatment
+      difference, -12.4 percentage points; 95% CI, -13.4 to -11.5; P<0.001). Nausea
+      and diarrhea were the most common adverse events with semaglutide.
+      CONCLUSIONS: In participants with overweight or obesity, 2.4 mg of semaglutide
+      once weekly plus lifestyle intervention was associated with sustained, clinically
+      relevant reduction in body weight (STEP 1).
+FAU - Wilding, John P H
+AU  - Wilding JPH
+AD  - Department of Cardiovascular and Metabolic Medicine, University of Liverpool, Liverpool, United Kingdom.
+PT  - Clinical Trial, Phase III
+PT  - Journal Article
+PT  - Randomized Controlled Trial
+TA  - N Engl J Med
+JT  - The New England journal of medicine
+SO  - N Engl J Med. 2021 Mar 18;384(11):989-1002.
+
+PMID- 37952131
+OWN - NLM
+STAT- MEDLINE
+DCOM- 20231215
+IS  - 1533-4406 (Electronic)
+VI  - 389
+IP  - 24
+DP  - 2023 Dec 14
+TI  - Semaglutide and Cardiovascular Outcomes in Obesity without Diabetes.
+PG  - 2221-2232
+LID - 10.1056/NEJMoa2307563 [doi]
+AB  - BACKGROUND: Semaglutide, a glucagon-like peptide-1 receptor agonist, has been
+      shown to reduce the risk of adverse cardiovascular events in patients with
+      diabetes. Whether semaglutide can reduce cardiovascular risk associated with
+      overweight and obesity in the absence of diabetes is unknown.
+      METHODS: In a multicenter, double-blind, randomized, placebo-controlled,
+      event-driven superiority trial, we enrolled 17,604 patients aged 45 years or
+      older with preexisting cardiovascular disease and a body-mass index of 27 or
+      greater but no history of diabetes to receive once-weekly subcutaneous
+      semaglutide 2.4 mg or placebo.
+      RESULTS: A primary cardiovascular end-point event (composite of death from
+      cardiovascular causes, nonfatal myocardial infarction, or nonfatal stroke)
+      occurred in 569 of 8803 patients (6.5%) in the semaglutide group and in 701 of
+      8801 patients (8.0%) in the placebo group (hazard ratio, 0.80; 95% CI, 0.72 to
+      0.90; P<0.001). Adverse events leading to permanent discontinuation occurred in
+      16.6% in the semaglutide group and 8.2% in the placebo group.
+      CONCLUSIONS: In patients with preexisting cardiovascular disease and overweight
+      or obesity but without diabetes, weekly subcutaneous semaglutide 2.4 mg was
+      superior to placebo in reducing the incidence of major adverse cardiovascular
+      events (SELECT).
+FAU - Lincoff, A Michael
+AU  - Lincoff AM
+PT  - Clinical Trial, Phase III
+PT  - Journal Article
+PT  - Randomized Controlled Trial
+TA  - N Engl J Med
+JT  - The New England journal of medicine
+SO  - N Engl J Med. 2023 Dec 14;389(24):2221-2232.
+
+OWN - NLM
+DP  - 2024 Jan
+TI  - [測試範例] 刻意移除 PMID 的公開測試紀錄（驗證缺件隔離機制）
+AB  - 本筆紀錄為教學測試用，刻意移除 PMID 欄位，用以驗證本機程式會將缺來源識別碼的紀錄移入獨立待補清單，而不混入可交辦主清單。
+TA  - Demo Test Record
+
+PMID- 18230738
+OWN - NLM
+STAT- MEDLINE
+DP  - 2008 Jan 22
+TI  - Influence of omeprazole on the antiplatelet action of clopidogrel associated with aspirin: the randomized, double-blind OCLA (Omeprazole CLopidogrel Aspirin) study.
+PG  - 256-260
+LID - 10.1016/j.jacc.2007.06.064 [doi]
+AB  - OBJECTIVES: To assess the influence of omeprazole on clopidogrel efficacy using
+      the vasodilator-stimulated phosphoprotein (VASP) phosphorylation platelet
+      reactivity index (PRI).
+      METHODS: Double-blind placebo-controlled trial in 124 patients undergoing
+      coronary artery stent implantation receiving aspirin and clopidogrel, randomized
+      to omeprazole 20 mg/day or placebo for 7 days.
+      RESULTS: On day 7, mean PRI was 39.8% in the placebo group vs 51.4% in the
+      omeprazole group (P<0.0001), indicating reduced clopidogrel antiplatelet effect
+      on platelet reactivity testing.
+FAU - Gilard, Martine
+AU  - Gilard M
+PT  - Journal Article
+PT  - Randomized Controlled Trial
+TA  - J Am Coll Cardiol
+JT  - Journal of the American College of Cardiology
+
+PMID- 18230738
+OWN - NLM
+STAT- MEDLINE
+DP  - 2008 Jan 22
+TI  - [測試衝突] Influence of omeprazole on clopidogrel (Title Mismatch Test Entry)
+PG  - 256-260
+LID - 10.1016/j.jacc.2007.06.064 [doi]
+AB  - OBJECTIVES: To assess the influence of omeprazole on clopidogrel efficacy using
+      the vasodilator-stimulated phosphoprotein (VASP) phosphorylation platelet
+      reactivity index (PRI).
+FAU - Gilard, Martine
+AU  - Gilard M
+PT  - Journal Article
+TA  - J Am Coll Cardiol
+JT  - Journal of the American College of Cardiology
+`;
+
+// --- src/app.mjs ---
+// Browser UI controller for med-info-triage-kit (100% offline, zero network calls)
+
+
+
+function escapeHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function truncate(str, maxLen = 110) {
+  const clean = String(str || '').replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, maxLen)}…`;
+}
+
+async function copyTextWithFallback(text) {
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy execCommand for restricted offline file:// contexts
+    }
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.position = 'fixed';
+  ta.style.left = '-9999px';
+  document.body.appendChild(ta);
+  ta.select();
+  let ok = false;
+  try {
+    ok = document.execCommand('copy');
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(ta);
+  return ok;
+}
+
+function downloadTextFile(filename, content, mime = 'text/markdown;charset=utf-8') {
+  const blob = new Blob([content], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function mountApp() {
+  const state = {
+    isDemo: true,
+    files: [{ name: DEMO_FILENAME, text: DEMO_NBIB_TEXT }],
+    activeTab: 'actionable',
+    taskKey: 'morning',
+    result: null,
+    pack: null,
+  };
+
+  const els = {
+    importBar: document.getElementById('import-bar'),
+    fileInput: document.getElementById('file-input'),
+    btnChooseFile: document.getElementById('btn-choose-file'),
+    btnDemo: document.getElementById('btn-demo'),
+    btnPasteOpen: document.getElementById('btn-paste-open'),
+    errorBanner: document.getElementById('error-banner'),
+    metricsBar: document.getElementById('metrics-bar'),
+    tabsWrap: document.getElementById('tabs-wrap'),
+    listBody: document.getElementById('list-body'),
+    holdSummary: document.getElementById('hold-summary'),
+    segWrap: document.getElementById('seg-wrap'),
+    docPreview: document.getElementById('doc-preview'),
+    btnCopy: document.getElementById('btn-copy'),
+    btnDownload: document.getElementById('btn-download'),
+    stripStat: document.getElementById('strip-stat'),
+    modalBackdrop: document.getElementById('modal-backdrop'),
+    modalTitle: document.getElementById('modal-title'),
+    modalBody: document.getElementById('modal-body'),
+    modalClose: document.getElementById('modal-close'),
+    btnHelp: document.getElementById('btn-help'),
+    btnQc: document.getElementById('btn-qc'),
+  };
+
+  function recompute() {
+    state.result = triageFiles(state.files);
+    state.pack = buildDispatchPack(state.result, state.taskKey);
+    render();
+  }
+
+  function renderErrors(res) {
+    if (res.parseErrors.length === 0) {
+      els.errorBanner.hidden = true;
+      els.errorBanner.innerHTML = '';
+      return;
+    }
+    const items = res.parseErrors
+      .map((e) => `<li><strong>${escapeHtml(e.sourceFile)}</strong>：${escapeHtml(e.reason)}</li>`)
+      .join('');
+    els.errorBanner.hidden = false;
+    els.errorBanner.innerHTML = `<strong>無法解析部分檔案（已拒絕計入成功）</strong><ul>${items}</ul>`;
+  }
+
+  function renderMetrics(res) {
+    const statusHtml = res.isFullyComplete
+      ? `<div class="batch-status complete"><span class="dot ok"></span>本批無待補或衝突紀錄</div>`
+      : res.totalInput === 0 && res.parseErrors.length > 0
+      ? `<div class="batch-status incomplete"><span class="dot danger"></span>匯入檔案解析失敗，請確認格式</div>`
+      : `<div class="batch-status incomplete"><span class="dot danger"></span>尚有 ${res.heldCount} 筆待補／衝突${res.parseErrors.length > 0 ? `與 ${res.parseErrors.length} 份解析失敗檔` : ''}，未達全部完成</div>`;
+
+    const bibSub = res.bibOnlyCount > 0 ? `<span class="sub">（含僅書目 ${res.bibOnlyCount}）</span>` : '';
+
+    els.metricsBar.innerHTML = `
+      <div class="metric-group">
+        <div class="metric"><span class="k">輸入總數</span><span class="v">${res.totalInput}</span></div>
+        <span class="metric-sep">＝</span>
+        <div class="metric"><span class="k">折疊副本</span><span class="v">${res.duplicates.length}</span></div>
+        <span class="metric-sep">＋</span>
+        <div class="metric"><span class="k">可交辦</span><span class="v">${res.actionable.length}</span>${bibSub}</div>
+        <span class="metric-sep">＋</span>
+        <div class="metric ${res.heldCount > 0 ? 'is-danger' : ''}"><span class="k">待補／衝突</span><span class="v">${res.heldCount}</span></div>
+      </div>
+      ${statusHtml}
+    `;
+  }
+
+  function renderTabs(res) {
+    const tabs = [
+      { key: 'actionable', label: `可交辦 ${res.actionable.length}`, alert: false },
+      { key: 'duplicates', label: `重複 ${res.duplicates.length}`, alert: false },
+      { key: 'held', label: `待補／衝突 ${res.heldCount}`, alert: res.heldCount > 0 },
+    ];
+    els.tabsWrap.innerHTML = tabs
+      .map(
+        (t) =>
+          `<button type="button" class="tab ${state.activeTab === t.key ? 'active' : ''} ${t.alert ? 'has-alert' : ''}" data-tab="${t.key}">${escapeHtml(t.label)}</button>`
+      )
+      .join('');
+  }
+
+  function renderLeftList(res) {
+    if (state.activeTab === 'actionable') {
+      if (res.actionable.length === 0) {
+        els.listBody.innerHTML = `<div class="empty-state">目前沒有可交辦文獻。請檢查待補／衝突或匯入有效的 PubMed 檔。</div>`;
+      } else {
+        els.listBody.innerHTML = res.actionable
+          .map((rec) => {
+            const dupText =
+              rec.foldedCopyIndices.length > 0
+                ? ` · 折疊副本 ${rec.foldedCopyIndices.map((n) => `#${n}`).join('、')}`
+                : '';
+            const absTag = rec.bibOnly
+              ? `<span class="flag-bib">僅書目（無摘要・禁止推論結果）</span>`
+              : `<span>含摘要${escapeHtml(dupText)}</span>`;
+            return `
+              <div class="row">
+                <div class="row-title">${escapeHtml(rec.title)}</div>
+                <div class="row-meta">
+                  <span class="mono">PMID ${escapeHtml(rec.pmid)}</span>
+                  ${rec.journal ? `<span>${escapeHtml(rec.journal)}${rec.year ? ` ${escapeHtml(rec.year)}` : ''}</span>` : ''}
+                  ${absTag}
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+    } else if (state.activeTab === 'duplicates') {
+      if (res.duplicates.length === 0) {
+        els.listBody.innerHTML = `<div class="empty-state">本批沒有重複的完全相同副本。</div>`;
+      } else {
+        els.listBody.innerHTML = res.duplicates
+          .map(
+            (dup) => `
+              <div class="row">
+                <div class="row-title">${escapeHtml(dup.title)}</div>
+                <div class="row-meta">
+                  <span class="mono">PMID ${escapeHtml(dup.pmid)}</span>
+                  <span>原始列 #${dup.globalIndex}（${escapeHtml(dup.sourceFile)}）→ 已折疊至 #${dup.keptGlobalIndex}</span>
+                </div>
+              </div>
+            `
+          )
+          .join('');
+      }
+    } else {
+      if (res.heldCount === 0) {
+        els.listBody.innerHTML = `<div class="empty-state">本批沒有缺件或衝突紀錄。</div>`;
+      } else {
+        const parts = [];
+        for (const item of res.pending) {
+          parts.push(`
+            <div class="row">
+              <div class="row-title">#${item.globalIndex} ${escapeHtml(item.title || '（無標題）')}</div>
+              <div class="row-meta">
+                <span>${escapeHtml(item.sourceFile)}</span>
+                <span class="flag-danger">${escapeHtml(item.reason)}</span>
+              </div>
+            </div>
+          `);
+        }
+        for (const grp of res.conflictGroups) {
+          const idxStr = grp.recordIndices.map((n) => `#${n}`).join('、');
+          const subLines = grp.records
+            .map((r) => `<div>#${r.globalIndex}（${escapeHtml(r.sourceFile)}）：${escapeHtml(r.title || '（無標題）')}</div>`)
+            .join('');
+          parts.push(`
+            <div class="row">
+              <div class="row-title">紀錄 ${idxStr} 同 PMID ${escapeHtml(grp.pmid)} 衝突</div>
+              <div class="row-meta"><span class="flag-danger">${escapeHtml(grp.diffLabel)} · 待人工確認，不自動覆蓋</span></div>
+              <div style="margin-top:5px;font-size:12px;color:#5a261d">${subLines}</div>
+            </div>
+          `);
+        }
+        els.listBody.innerHTML = parts.join('');
+      }
+    }
+
+    if (res.heldCount > 0 && state.activeTab !== 'held') {
+      const rows = [];
+      for (const item of res.pending) {
+        rows.push(
+          `<div class="hold-row"><span>#${item.globalIndex} ${escapeHtml(truncate(item.title || '（無標題）', 22))}</span><span class="reason">${escapeHtml(item.reason)}</span></div>`
+        );
+      }
+      for (const grp of res.conflictGroups) {
+        const idxStr = grp.recordIndices.map((n) => `#${n}`).join('、');
+        rows.push(
+          `<div class="hold-row"><span>${idxStr} 同 PMID ${escapeHtml(grp.pmid)}（${escapeHtml(grp.diffLabel)}）</span><span class="reason">欄位衝突 · 人工確認</span></div>`
+        );
+      }
+      els.holdSummary.hidden = false;
+      els.holdSummary.innerHTML = `
+        <div class="hold-head">已隔離・不進入交辦主清單（${res.heldCount} 筆紀錄）</div>
+        ${rows.join('')}
+      `;
+    } else {
+      els.holdSummary.hidden = true;
+      els.holdSummary.innerHTML = '';
+    }
+  }
+
+  function renderRightPreview(res, pack) {
+    const preset = TASK_PRESETS[state.taskKey] || TASK_PRESETS.morning;
+
+    els.segWrap.innerHTML = Object.values(TASK_PRESETS)
+      .map(
+        (p) =>
+          `<button type="button" class="seg-btn ${state.taskKey === p.key ? 'active' : ''}" data-task="${p.key}">${escapeHtml(p.label)}</button>`
+      )
+      .join('');
+
+    const actionableLis =
+      res.actionable.length === 0
+        ? `<li>（尚無可交辦文獻）</li>`
+        : res.actionable
+            .map((rec) => {
+              const meta = [rec.journal, rec.year].filter(Boolean).join(' ');
+              if (rec.bibOnly) {
+                return `<li class="warn-line">[PMID ${escapeHtml(rec.pmid)}] ${escapeHtml(rec.title)}${meta ? `（${escapeHtml(meta)}）` : ''}：僅書目（無摘要，補回前不推論結果）</li>`;
+              }
+              return `<li>[PMID ${escapeHtml(rec.pmid)}] ${escapeHtml(rec.title)}${meta ? `（${escapeHtml(meta)}）` : ''}<span class="abs-snippet">附原始摘要正文（${rec.abstract.length} 字元）：${escapeHtml(truncate(rec.abstract, 58))}</span></li>`;
+            })
+            .join('');
+
+    let heldHtml = '';
+    if (res.heldCount > 0) {
+      const heldLis = [];
+      for (const item of res.pending) {
+        heldLis.push(`<li>紀錄 #${item.globalIndex}：${escapeHtml(item.reason)}（未納入上方主清單）</li>`);
+      }
+      for (const grp of res.conflictGroups) {
+        const idxStr = grp.recordIndices.map((n) => `#${n}`).join('、');
+        heldLis.push(
+          `<li>紀錄 ${idxStr}：PMID ${escapeHtml(grp.pmid)} ${escapeHtml(grp.diffLabel)}（待人工確認，不自動覆蓋）</li>`
+        );
+      }
+      heldHtml = `
+        <div class="danger-sec">二、獨立待補／衝突清單（${res.heldCount} 筆紀錄，請另行核對）</div>
+        <ul class="danger-list">${heldLis.join('')}</ul>
+      `;
+    }
+
+    els.docPreview.innerHTML = `
+      <h3>${escapeHtml(preset.docTitle)}</h3>
+      <p><strong>任務：</strong>${escapeHtml(preset.objective)}<br>
+      <strong>規則：</strong>缺值留白不補零；「僅書目」不得推論結論；待補項不計入已完成。</p>
+      <div class="sec">一、可交辦文獻（${res.actionable.length} 筆${res.duplicates.length > 0 ? `，已去重 ${res.duplicates.length} 筆` : ''}${res.totalStrippedTags > 0 ? `，已濾除 ${res.totalStrippedTags} 個冗餘機讀欄位` : ''}）</div>
+      <ul>${actionableLis}</ul>
+      ${heldHtml}
+    `;
+
+    const hasContent = res.totalInput > 0;
+    els.btnCopy.disabled = !hasContent;
+    els.btnDownload.disabled = !hasContent;
+    els.stripStat.textContent =
+      res.totalInput > 0
+        ? `原始輸入 ${res.totalRawChars.toLocaleString()} 字元 → 交辦包 ${pack.packChars.toLocaleString()} 字元（濾除 ${res.totalStrippedTags} 個機讀標籤）`
+        : '請匯入 PubMed .nbib 或 .txt 檔案';
+  }
+
+  function render() {
+    els.btnDemo.textContent = state.isDemo ? '已載入公開範例（8 筆）' : '重載公開範例';
+    renderErrors(state.result);
+    renderMetrics(state.result);
+    renderTabs(state.result);
+    renderLeftList(state.result);
+    renderRightPreview(state.result, state.pack);
+  }
+
+  async function handleFiles(fileList) {
+    const arr = Array.from(fileList || []);
+    if (arr.length === 0) return;
+    const loaded = [];
+    for (const file of arr) {
+      const text = await file.text();
+      loaded.push({ name: file.name, text });
+    }
+    state.files = loaded;
+    state.isDemo = false;
+    state.activeTab = 'actionable';
+    recompute();
+  }
+
+  function openModal(title, bodyHtml, onReady) {
+    els.modalTitle.textContent = title;
+    els.modalBody.innerHTML = bodyHtml;
+    els.modalBackdrop.hidden = false;
+    if (typeof onReady === 'function') onReady();
+  }
+
+  function closeModal() {
+    els.modalBackdrop.hidden = true;
+    els.modalBody.innerHTML = '';
+  }
+
+  els.btnChooseFile.addEventListener('click', () => els.fileInput.click());
+  els.fileInput.addEventListener('change', (e) => {
+    handleFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  els.btnDemo.addEventListener('click', () => {
+    state.files = [{ name: DEMO_FILENAME, text: DEMO_NBIB_TEXT }];
+    state.isDemo = true;
+    state.activeTab = 'actionable';
+    recompute();
+  });
+
+  for (const evName of ['dragenter', 'dragover']) {
+    els.importBar.addEventListener(evName, (e) => {
+      e.preventDefault();
+      els.importBar.classList.add('drag-over');
+    });
+  }
+  for (const evName of ['dragleave', 'drop']) {
+    els.importBar.addEventListener(evName, (e) => {
+      e.preventDefault();
+      els.importBar.classList.remove('drag-over');
+    });
+  }
+  els.importBar.addEventListener('drop', (e) => {
+    if (e.dataTransfer && e.dataTransfer.files) {
+      handleFiles(e.dataTransfer.files);
+    }
+  });
+
+  els.tabsWrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-tab]');
+    if (!btn) return;
+    state.activeTab = btn.dataset.tab;
+    render();
+  });
+
+  els.segWrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-task]');
+    if (!btn) return;
+    state.taskKey = btn.dataset.task;
+    state.pack = buildDispatchPack(state.result, state.taskKey);
+    renderRightPreview(state.result, state.pack);
+  });
+
+  els.btnCopy.addEventListener('click', async () => {
+    if (!state.pack) return;
+    const ok = await copyTextWithFallback(state.pack.text);
+    const orig = '複製交辦包（可直接貼入 ChatGPT / Claude / Gemini）';
+    els.btnCopy.textContent = ok ? '已複製完整交辦包 ✓（可直接貼進聊天 AI）' : '複製失敗，請改按右側下載 .md';
+    setTimeout(() => {
+      els.btnCopy.textContent = orig;
+    }, 2400);
+  });
+
+  els.btnDownload.addEventListener('click', () => {
+    if (!state.pack) return;
+    const d = new Date();
+    const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    downloadTextFile(`med-triage-pack-${state.taskKey}-${ymd}.md`, state.pack.text);
+  });
+
+  els.btnPasteOpen.addEventListener('click', () => {
+    openModal(
+      '直接貼上 PubMed 標籤文字（.nbib / PubMed .txt）',
+      `
+        <p style="margin-top:0">若暫時不方便存檔，可直接把從 PubMed 匯出的標籤文字（以 <code>PMID-</code>、<code>TI  -</code> 等開頭）貼在下方解析。</p>
+        <textarea id="paste-textarea" class="paste-area" placeholder="PMID- 33567185&#10;DP  - 2021 Mar 18&#10;TI  - ..."></textarea>
+        <div class="modal-actions">
+          <button type="button" class="btn-outline" id="paste-cancel">取消</button>
+          <button type="button" class="btn-primary" style="flex:0 0 auto;padding:8px 18px" id="paste-submit">解析並分流</button>
+        </div>
+      `,
+      () => {
+        document.getElementById('paste-cancel').addEventListener('click', closeModal);
+        document.getElementById('paste-submit').addEventListener('click', () => {
+          const val = document.getElementById('paste-textarea').value;
+          state.files = [{ name: 'pasted_pubmed.txt', text: val }];
+          state.isDemo = false;
+          state.activeTab = 'actionable';
+          closeModal();
+          recompute();
+        });
+      }
+    );
+  });
+
+  els.btnHelp.addEventListener('click', () => {
+    openModal(
+      '怎麼從 PubMed 匯出檔案＆本工具邊界說明',
+      `
+        <p style="margin-top:0"><strong>3 步從 PubMed 匯出：</strong></p>
+        <ol style="padding-left:20px;line-height:1.75">
+          <li>在 PubMed 查完文獻後，點選結果列上方的 <strong>Save</strong>。</li>
+          <li><strong>Selection</strong> 選你要的筆數（例如 All results on this page），<strong>Format</strong> 選 <strong>PubMed</strong>（存成 <code>.txt</code>）或按 <strong>Send to → Citation manager</strong>（存成 <code>.nbib</code>）。</li>
+          <li>把一份或多份 <code>.nbib</code>／<code>.txt</code> 直接拖進本頁「步驟 1」即可完成去重、隔離缺件並組出交辦包。</li>
+        </ol>
+        <p><strong>為什麼不直接把檔案丟進聊天 AI？</strong><br>
+        去重、總筆數守恆、抓缺 PMID 與偵測同 PMID 欄位衝突屬於確定性規則，交給本機程式硬算可避免漏數或覆蓋；濾除冗餘機讀標籤後再交給 AI 讀懂臨床意義，更省額度也更穩。</p>
+        <p><strong>工具能力邊界（離線誠實聲明）：</strong></p>
+        <ul style="padding-left:20px;line-height:1.7">
+          <li>本頁僅驗證 PMID 為正整數格式（標註「格式符合」），離線狀態無法連線 NCBI 核對該 PMID 是否真實存在或驗證 AI 後續回覆的臨床主張。</li>
+          <li>本頁全程於你的瀏覽器本機運算、無任何後端或網路請求；按下「複製交辦包」後，若自行貼入外部聊天 AI，該步驟屬你的外部送出，請依院內規範僅處理公開文獻。</li>
+        </ul>
+      `
+    );
+  });
+
+  els.btnQc.addEventListener('click', () => {
+    openModal(
+      '演講延伸範本：P13 配對對照 QC 考題',
+      `
+        <p style="margin-top:0">交辦整批新文獻前，可先用兩篇你已知結論差異的公開摘要測試聊天 AI 是否會混淆檢驗指標與臨床結局、或看標題腦補。</p>
+        <pre>${escapeHtml(P13_QC_TEMPLATE)}</pre>
+        <div class="modal-actions">
+          <button type="button" class="btn-outline" id="qc-close">關閉</button>
+          <button type="button" class="btn-primary" style="flex:0 0 auto;padding:8px 18px" id="qc-copy">複製 P13 QC 範本</button>
+        </div>
+      `,
+      () => {
+        document.getElementById('qc-close').addEventListener('click', closeModal);
+        document.getElementById('qc-copy').addEventListener('click', async (e) => {
+          const ok = await copyTextWithFallback(P13_QC_TEMPLATE);
+          e.target.textContent = ok ? '已複製 ✓' : '複製失敗';
+        });
+      }
+    );
+  });
+
+  els.modalClose.addEventListener('click', closeModal);
+  els.modalBackdrop.addEventListener('click', (e) => {
+    if (e.target === els.modalBackdrop) closeModal();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !els.modalBackdrop.hidden) closeModal();
+  });
+
+  recompute();
+}
+document.addEventListener('DOMContentLoaded', mountApp);
+})();
+</script>
+</body>
+</html>

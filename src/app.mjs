@@ -1,8 +1,16 @@
-// Browser UI controller for med-info-triage-kit (100% offline, zero network calls)
+// Decluttered Route 1-slim UI controller (matches approved minimalist layout & fork principles).
+// Zero network requests on page open or hash restore; NCBI fetch runs ONLY on explicit button click.
 
+import {
+  PRESET_TOPICS,
+  getPresetTopic,
+  parseBookmarkHash,
+  buildBookmarkHash,
+  checkQueryPrivacy,
+} from './topics.mjs';
 import { triageFiles } from './triage.mjs';
 import { TASK_PRESETS, buildDispatchPack, P13_QC_TEMPLATE } from './dispatch.mjs';
-import { DEMO_FILENAME, DEMO_NBIB_TEXT } from './samples.mjs';
+import { DEMO_FILENAME, DEMO_CAPTURE_DATE, DEMO_NBIB_TEXT } from './samples.mjs';
 
 function escapeHtml(str) {
   return String(str ?? '')
@@ -13,7 +21,7 @@ function escapeHtml(str) {
     .replace(/'/g, '&#39;');
 }
 
-function truncate(str, maxLen = 110) {
+function truncate(str, maxLen = 46) {
   const clean = String(str || '').replace(/\s+/g, ' ').trim();
   if (clean.length <= maxLen) return clean;
   return `${clean.slice(0, maxLen)}…`;
@@ -25,7 +33,7 @@ async function copyTextWithFallback(text) {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Fall through to legacy execCommand for restricted offline file:// contexts
+      // Fallback for offline file:// environments
     }
   }
   const ta = document.createElement('textarea');
@@ -58,266 +66,179 @@ function downloadTextFile(filename, content, mime = 'text/markdown;charset=utf-8
 }
 
 export function mountApp() {
+  const isOfflineBuild = Boolean(window.__OFFLINE_BUILD__);
+  const hashInit = parseBookmarkHash(window.location.hash);
+  const initialTopic = getPresetTopic(hashInit.topicId);
+
   const state = {
-    isDemo: true,
-    files: [{ name: DEMO_FILENAME, text: DEMO_NBIB_TEXT }],
-    activeTab: 'actionable',
+    viewState: 'demo', // 'demo' | 'loading' | 'live_ok' | 'live_truncated' | 'true_zero' | 'live_fail' | 'file_ok'
+    topicId: initialTopic.id,
+    customQuery: initialTopic.query,
+    isCustomEdited: false,
+    days: hashInit.days,
+    queryDrawerOpen: false,
     taskKey: 'morning',
-    result: null,
+    showFullPack: false,
+    expanded: { zoneA: false, bibOnly: false, all: false },
+    triage: null,
     pack: null,
+    errorInfo: null,
+    zeroMeta: null,
+    cooldownLeft: 0,
+    requestSeq: 0,
   };
 
+  let cooldownTimer = null;
+
   const els = {
-    importBar: document.getElementById('import-bar'),
+    zone1: document.getElementById('zone1'),
+    chipsWrap: document.getElementById('chips-wrap'),
+    windowSelect: document.getElementById('window-select'),
+    btnFetch: document.getElementById('btn-fetch'),
+    queryDrawer: document.getElementById('query-drawer'),
+    queryInput: document.getElementById('query-input'),
+    queryHint: document.getElementById('query-hint'),
+    sourceLine: document.getElementById('source-line'),
+    btnToggleQuery: document.getElementById('btn-toggle-query'),
+    btnBookmark: document.getElementById('btn-bookmark'),
+    btnImportFile: document.getElementById('btn-import-file'),
     fileInput: document.getElementById('file-input'),
-    btnChooseFile: document.getElementById('btn-choose-file'),
-    btnDemo: document.getElementById('btn-demo'),
-    btnPasteOpen: document.getElementById('btn-paste-open'),
-    errorBanner: document.getElementById('error-banner'),
-    metricsBar: document.getElementById('metrics-bar'),
-    tabsWrap: document.getElementById('tabs-wrap'),
-    listBody: document.getElementById('list-body'),
-    holdSummary: document.getElementById('hold-summary'),
+    statePanel: document.getElementById('state-panel'),
+    mainGrid: document.getElementById('main-grid'),
+    gateMeta: document.getElementById('gate-meta'),
+    gateStack: document.getElementById('gate-stack'),
     segWrap: document.getElementById('seg-wrap'),
-    docPreview: document.getElementById('doc-preview'),
+    briefTitle: document.getElementById('brief-title'),
+    briefSize: document.getElementById('brief-size'),
+    btnToggleRaw: document.getElementById('btn-toggle-raw'),
+    briefRows: document.getElementById('brief-rows'),
+    rawPreview: document.getElementById('raw-preview'),
     btnCopy: document.getElementById('btn-copy'),
     btnDownload: document.getElementById('btn-download'),
-    stripStat: document.getElementById('strip-stat'),
+    truncNote: document.getElementById('trunc-note'),
     modalBackdrop: document.getElementById('modal-backdrop'),
     modalTitle: document.getElementById('modal-title'),
     modalBody: document.getElementById('modal-body'),
     modalClose: document.getElementById('modal-close'),
-    btnHelp: document.getElementById('btn-help'),
+    btnBoundary: document.getElementById('btn-boundary'),
     btnQc: document.getElementById('btn-qc'),
   };
 
-  function recompute() {
-    state.result = triageFiles(state.files);
-    state.pack = buildDispatchPack(state.result, state.taskKey);
+  function loadDemoData() {
+    state.viewState = 'demo';
+    state.errorInfo = null;
+    state.zeroMeta = null;
+    state.expanded = { zoneA: false, bibOnly: false, all: false };
+    state.triage = triageFiles(
+      [{ name: DEMO_FILENAME, text: DEMO_NBIB_TEXT }],
+      { kind: 'demo', captureDate: DEMO_CAPTURE_DATE }
+    );
+    state.pack = buildDispatchPack(state.triage, state.taskKey);
     render();
   }
 
-  function renderErrors(res) {
-    if (res.parseErrors.length === 0) {
-      els.errorBanner.hidden = true;
-      els.errorBanner.innerHTML = '';
+  function startCooldown(seconds = 10) {
+    if (cooldownTimer) clearInterval(cooldownTimer);
+    state.cooldownLeft = seconds;
+    updateFetchButton();
+    cooldownTimer = setInterval(() => {
+      state.cooldownLeft -= 1;
+      if (state.cooldownLeft <= 0) {
+        clearInterval(cooldownTimer);
+        cooldownTimer = null;
+        state.cooldownLeft = 0;
+      }
+      updateFetchButton();
+    }, 1000);
+  }
+
+  function updateFetchButton() {
+    if (isOfflineBuild || typeof window.__fetchPubMedRecent !== 'function') {
+      els.btnFetch.textContent = '離線單檔版（改用下方匯入）';
+      els.btnFetch.disabled = true;
       return;
     }
-    const items = res.parseErrors
-      .map((e) => `<li><strong>${escapeHtml(e.sourceFile)}</strong>：${escapeHtml(e.reason)}</li>`)
-      .join('');
-    els.errorBanner.hidden = false;
-    els.errorBanner.innerHTML = `<strong>無法解析部分檔案（已拒絕計入成功）</strong><ul>${items}</ul>`;
+    if (state.viewState === 'loading') {
+      els.btnFetch.textContent = '查詢 PubMed 中…';
+      els.btnFetch.disabled = true;
+      return;
+    }
+    if (state.cooldownLeft > 0) {
+      els.btnFetch.textContent = `稍候 ${state.cooldownLeft} 秒`;
+      els.btnFetch.disabled = true;
+      return;
+    }
+    els.btnFetch.textContent = '查最新文獻';
+    els.btnFetch.disabled = false;
   }
 
-  function renderMetrics(res) {
-    const statusHtml = res.isFullyComplete
-      ? `<div class="batch-status complete"><span class="dot ok"></span>本批無待補或衝突紀錄</div>`
-      : res.totalInput === 0 && res.parseErrors.length > 0
-      ? `<div class="batch-status incomplete"><span class="dot danger"></span>匯入檔案解析失敗，請確認格式</div>`
-      : `<div class="batch-status incomplete"><span class="dot danger"></span>尚有 ${res.heldCount} 筆待補／衝突${res.parseErrors.length > 0 ? `與 ${res.parseErrors.length} 份解析失敗檔` : ''}，未達全部完成</div>`;
+  async function runLiveFetch(simulateOverride = null) {
+    if (isOfflineBuild || typeof window.__fetchPubMedRecent !== 'function') return;
+    if (state.viewState === 'loading') return;
 
-    const bibSub = res.bibOnlyCount > 0 ? `<span class="sub">（含僅書目 ${res.bibOnlyCount}）</span>` : '';
-
-    els.metricsBar.innerHTML = `
-      <div class="metric-group">
-        <div class="metric"><span class="k">輸入總數</span><span class="v">${res.totalInput}</span></div>
-        <span class="metric-sep">＝</span>
-        <div class="metric"><span class="k">折疊副本</span><span class="v">${res.duplicates.length}</span></div>
-        <span class="metric-sep">＋</span>
-        <div class="metric"><span class="k">可交辦</span><span class="v">${res.actionable.length}</span>${bibSub}</div>
-        <span class="metric-sep">＋</span>
-        <div class="metric ${res.heldCount > 0 ? 'is-danger' : ''}"><span class="k">待補／衝突</span><span class="v">${res.heldCount}</span></div>
-      </div>
-      ${statusHtml}
-    `;
-  }
-
-  function renderTabs(res) {
-    const tabs = [
-      { key: 'actionable', label: `可交辦 ${res.actionable.length}`, alert: false },
-      { key: 'duplicates', label: `重複 ${res.duplicates.length}`, alert: false },
-      { key: 'held', label: `待補／衝突 ${res.heldCount}`, alert: res.heldCount > 0 },
-    ];
-    els.tabsWrap.innerHTML = tabs
-      .map(
-        (t) =>
-          `<button type="button" class="tab ${state.activeTab === t.key ? 'active' : ''} ${t.alert ? 'has-alert' : ''}" data-tab="${t.key}">${escapeHtml(t.label)}</button>`
-      )
-      .join('');
-  }
-
-  function renderLeftList(res) {
-    if (state.activeTab === 'actionable') {
-      if (res.actionable.length === 0) {
-        els.listBody.innerHTML = `<div class="empty-state">目前沒有可交辦文獻。請檢查待補／衝突或匯入有效的 PubMed 檔。</div>`;
-      } else {
-        els.listBody.innerHTML = res.actionable
-          .map((rec) => {
-            const dupText =
-              rec.foldedCopyIndices.length > 0
-                ? ` · 折疊副本 ${rec.foldedCopyIndices.map((n) => `#${n}`).join('、')}`
-                : '';
-            const absTag = rec.bibOnly
-              ? `<span class="flag-bib">僅書目（無摘要・禁止推論結果）</span>`
-              : `<span>含摘要${escapeHtml(dupText)}</span>`;
-            return `
-              <div class="row">
-                <div class="row-title">${escapeHtml(rec.title)}</div>
-                <div class="row-meta">
-                  <span class="mono">PMID ${escapeHtml(rec.pmid)}</span>
-                  ${rec.journal ? `<span>${escapeHtml(rec.journal)}${rec.year ? ` ${escapeHtml(rec.year)}` : ''}</span>` : ''}
-                  ${absTag}
-                </div>
-              </div>
-            `;
-          })
-          .join('');
-      }
-    } else if (state.activeTab === 'duplicates') {
-      if (res.duplicates.length === 0) {
-        els.listBody.innerHTML = `<div class="empty-state">本批沒有重複的完全相同副本。</div>`;
-      } else {
-        els.listBody.innerHTML = res.duplicates
-          .map(
-            (dup) => `
-              <div class="row">
-                <div class="row-title">${escapeHtml(dup.title)}</div>
-                <div class="row-meta">
-                  <span class="mono">PMID ${escapeHtml(dup.pmid)}</span>
-                  <span>原始列 #${dup.globalIndex}（${escapeHtml(dup.sourceFile)}）→ 已折疊至 #${dup.keptGlobalIndex}</span>
-                </div>
-              </div>
-            `
-          )
-          .join('');
-      }
+    const queryText = state.customQuery.trim();
+    const guard = checkQueryPrivacy(queryText);
+    if (guard.blocked) {
+      state.queryDrawerOpen = true;
+      els.queryHint.textContent = guard.error;
+      els.queryHint.className = 'query-hint warn';
+      render();
+      return;
+    }
+    if (guard.warning) {
+      els.queryHint.textContent = guard.warning;
+      els.queryHint.className = 'query-hint warn';
     } else {
-      if (res.heldCount === 0) {
-        els.listBody.innerHTML = `<div class="empty-state">本批沒有缺件或衝突紀錄。</div>`;
-      } else {
-        const parts = [];
-        for (const item of res.pending) {
-          parts.push(`
-            <div class="row">
-              <div class="row-title">#${item.globalIndex} ${escapeHtml(item.title || '（無標題）')}</div>
-              <div class="row-meta">
-                <span>${escapeHtml(item.sourceFile)}</span>
-                <span class="flag-danger">${escapeHtml(item.reason)}</span>
-              </div>
-            </div>
-          `);
-        }
-        for (const grp of res.conflictGroups) {
-          const idxStr = grp.recordIndices.map((n) => `#${n}`).join('、');
-          const subLines = grp.records
-            .map((r) => `<div>#${r.globalIndex}（${escapeHtml(r.sourceFile)}）：${escapeHtml(r.title || '（無標題）')}</div>`)
-            .join('');
-          parts.push(`
-            <div class="row">
-              <div class="row-title">紀錄 ${idxStr} 同 PMID ${escapeHtml(grp.pmid)} 衝突</div>
-              <div class="row-meta"><span class="flag-danger">${escapeHtml(grp.diffLabel)} · 待人工確認，不自動覆蓋</span></div>
-              <div style="margin-top:5px;font-size:12px;color:#5a261d">${subLines}</div>
-            </div>
-          `);
-        }
-        els.listBody.innerHTML = parts.join('');
-      }
+      els.queryHint.textContent = '可直接使用預設藥師主題，或微調英文檢索式後再查。';
+      els.queryHint.className = 'query-hint';
     }
 
-    if (res.heldCount > 0 && state.activeTab !== 'held') {
-      const rows = [];
-      for (const item of res.pending) {
-        rows.push(
-          `<div class="hold-row"><span>#${item.globalIndex} ${escapeHtml(truncate(item.title || '（無標題）', 22))}</span><span class="reason">${escapeHtml(item.reason)}</span></div>`
-        );
-      }
-      for (const grp of res.conflictGroups) {
-        const idxStr = grp.recordIndices.map((n) => `#${n}`).join('、');
-        rows.push(
-          `<div class="hold-row"><span>${idxStr} 同 PMID ${escapeHtml(grp.pmid)}（${escapeHtml(grp.diffLabel)}）</span><span class="reason">欄位衝突 · 人工確認</span></div>`
-        );
-      }
-      els.holdSummary.hidden = false;
-      els.holdSummary.innerHTML = `
-        <div class="hold-head">已隔離・不進入交辦主清單（${res.heldCount} 筆紀錄）</div>
-        ${rows.join('')}
-      `;
-    } else {
-      els.holdSummary.hidden = true;
-      els.holdSummary.innerHTML = '';
-    }
-  }
+    const mySeq = ++state.requestSeq;
+    state.viewState = 'loading';
+    state.errorInfo = null;
+    state.zeroMeta = null;
+    render();
 
-  function renderRightPreview(res, pack) {
-    const preset = TASK_PRESETS[state.taskKey] || TASK_PRESETS.morning;
+    const preset = getPresetTopic(state.topicId);
+    const out = await window.__fetchPubMedRecent({
+      query: queryText,
+      days: state.days,
+      topicId: state.isCustomEdited ? 'custom' : preset.id,
+      topicLabel: state.isCustomEdited ? '自訂檢索' : preset.label,
+      simulate: simulateOverride,
+    });
 
-    els.segWrap.innerHTML = Object.values(TASK_PRESETS)
-      .map(
-        (p) =>
-          `<button type="button" class="seg-btn ${state.taskKey === p.key ? 'active' : ''}" data-task="${p.key}">${escapeHtml(p.label)}</button>`
-      )
-      .join('');
+    // Drop stale response if user triggered a newer request or switched back
+    if (mySeq !== state.requestSeq) return;
 
-    const actionableLis =
-      res.actionable.length === 0
-        ? `<li>（尚無可交辦文獻）</li>`
-        : res.actionable
-            .map((rec) => {
-              const meta = [rec.journal, rec.year].filter(Boolean).join(' ');
-              if (rec.bibOnly) {
-                return `<li class="warn-line">[PMID ${escapeHtml(rec.pmid)}] ${escapeHtml(rec.title)}${meta ? `（${escapeHtml(meta)}）` : ''}：僅書目（無摘要，補回前不推論結果）</li>`;
-              }
-              return `<li>[PMID ${escapeHtml(rec.pmid)}] ${escapeHtml(rec.title)}${meta ? `（${escapeHtml(meta)}）` : ''}<span class="abs-snippet">附原始摘要正文（${rec.abstract.length} 字元）：${escapeHtml(truncate(rec.abstract, 58))}</span></li>`;
-            })
-            .join('');
+    startCooldown(10);
 
-    let heldHtml = '';
-    if (res.heldCount > 0) {
-      const heldLis = [];
-      for (const item of res.pending) {
-        heldLis.push(`<li>紀錄 #${item.globalIndex}：${escapeHtml(item.reason)}（未納入上方主清單）</li>`);
-      }
-      for (const grp of res.conflictGroups) {
-        const idxStr = grp.recordIndices.map((n) => `#${n}`).join('、');
-        heldLis.push(
-          `<li>紀錄 ${idxStr}：PMID ${escapeHtml(grp.pmid)} ${escapeHtml(grp.diffLabel)}（待人工確認，不自動覆蓋）</li>`
-        );
-      }
-      heldHtml = `
-        <div class="danger-sec">二、獨立待補／衝突清單（${res.heldCount} 筆紀錄，請另行核對）</div>
-        <ul class="danger-list">${heldLis.join('')}</ul>
-      `;
+    if (out.state === 'live_fail') {
+      state.viewState = 'live_fail';
+      state.triage = null;
+      state.pack = null;
+      state.errorInfo = out;
+      render();
+      return;
     }
 
-    els.docPreview.innerHTML = `
-      <h3>${escapeHtml(preset.docTitle)}</h3>
-      <p><strong>任務：</strong>${escapeHtml(preset.objective)}<br>
-      <strong>規則：</strong>缺值留白不補零；「僅書目」不得推論結論；待補項不計入已完成。</p>
-      <div class="sec">一、可交辦文獻（${res.actionable.length} 筆${res.duplicates.length > 0 ? `，已去重 ${res.duplicates.length} 筆` : ''}${res.totalStrippedTags > 0 ? `，已濾除 ${res.totalStrippedTags} 個冗餘機讀欄位` : ''}）</div>
-      <ul>${actionableLis}</ul>
-      ${heldHtml}
-    `;
+    if (out.state === 'true_zero') {
+      state.viewState = 'true_zero';
+      state.triage = null;
+      state.pack = null;
+      state.zeroMeta = out.meta;
+      render();
+      return;
+    }
 
-    const hasContent = res.totalInput > 0;
-    els.btnCopy.disabled = !hasContent;
-    els.btnDownload.disabled = !hasContent;
-    els.stripStat.textContent =
-      res.totalInput > 0
-        ? `原始輸入 ${res.totalRawChars.toLocaleString()} 字元 → 交辦包 ${pack.packChars.toLocaleString()} 字元（濾除 ${res.totalStrippedTags} 個機讀標籤）`
-        : '請匯入 PubMed .nbib 或 .txt 檔案';
+    state.viewState = out.state; // 'live_ok' | 'live_truncated'
+    state.triage = out.triage;
+    state.pack = buildDispatchPack(state.triage, state.taskKey);
+    state.expanded = { zoneA: false, bibOnly: false, all: false };
+    render();
   }
 
-  function render() {
-    els.btnDemo.textContent = state.isDemo ? '已載入公開範例（8 筆）' : '重載公開範例';
-    renderErrors(state.result);
-    renderMetrics(state.result);
-    renderTabs(state.result);
-    renderLeftList(state.result);
-    renderRightPreview(state.result, state.pack);
-  }
-
-  async function handleFiles(fileList) {
+  async function handleImportedFiles(fileList) {
     const arr = Array.from(fileList || []);
     if (arr.length === 0) return;
     const loaded = [];
@@ -325,10 +246,260 @@ export function mountApp() {
       const text = await file.text();
       loaded.push({ name: file.name, text });
     }
-    state.files = loaded;
-    state.isDemo = false;
-    state.activeTab = 'actionable';
-    recompute();
+    processLocalFiles(loaded);
+  }
+
+  function processLocalFiles(loadedFiles) {
+    state.requestSeq += 1; // Invalidate any in-flight live request
+    const res = triageFiles(loadedFiles, { kind: 'file' });
+    if (res.totalInput === 0 && res.parseErrors.length > 0) {
+      state.viewState = 'live_fail';
+      state.triage = null;
+      state.pack = null;
+      state.errorInfo = {
+        code: 'LOCAL_PARSE_ERROR',
+        headline: '本機檔案格式無法解析——未計入成功處理',
+        detail: res.parseErrors.map((e) => `${e.sourceFile}：${e.reason}`).join('；'),
+      };
+      render();
+      return;
+    }
+    state.viewState = 'file_ok';
+    state.errorInfo = null;
+    state.zeroMeta = null;
+    state.triage = res;
+    state.pack = buildDispatchPack(state.triage, state.taskKey);
+    state.expanded = { zoneA: false, bibOnly: false, all: false };
+    render();
+  }
+
+  function renderZone1() {
+    els.chipsWrap.innerHTML = PRESET_TOPICS.map(
+      (t) =>
+        `<button type="button" class="chip ${state.topicId === t.id && !state.isCustomEdited ? 'active' : ''}" data-topic="${t.id}">${escapeHtml(t.label)}</button>`
+    ).join('');
+
+    els.windowSelect.value = String(state.days);
+    els.queryDrawer.hidden = !state.queryDrawerOpen;
+    if (document.activeElement !== els.queryInput) {
+      els.queryInput.value = state.customQuery;
+    }
+    els.btnToggleQuery.textContent = state.queryDrawerOpen ? '收合檢索式 ▴' : '檢視檢索式 ▾';
+    updateFetchButton();
+
+    if (state.viewState === 'demo') {
+      els.sourceLine.innerHTML = `<span class="status-dot demo"></span>目前顯示 ${DEMO_CAPTURE_DATE} 教學驗證示範，${isOfflineBuild ? '單檔離線版僅供本機匯入與試用' : '按下「查最新文獻」才連線 PubMed'}`;
+    } else if (state.viewState === 'loading') {
+      els.sourceLine.innerHTML = `<span class="status-dot live"></span>正在連線美國國家醫學圖書館（NCBI PubMed）抓取近 ${state.days} 天新入庫文獻…`;
+    } else if (state.viewState === 'live_ok' || state.viewState === 'live_truncated') {
+      const m = state.triage.sourceMeta;
+      const tLabel = m.topicLabel || 'PubMed';
+      const truncStr = state.triage.truncatedCount > 0 ? `（命中 ${state.triage.pubmedCount} 篇，取回最新 ${state.triage.totalInput} 篇）` : `（命中 ${state.triage.pubmedCount} 篇，全數取回）`;
+      els.sourceLine.innerHTML = `<span class="status-dot live"></span>公開 PubMed 即時結果：${escapeHtml(tLabel)} · 近 ${m.dateWindowDays} 天入庫 ${truncStr}`;
+    } else if (state.viewState === 'file_ok') {
+      els.sourceLine.innerHTML = `<span class="status-dot live"></span>本機檔案已於瀏覽器解析：${escapeHtml(state.triage.fileNames.join('、'))}`;
+    } else if (state.viewState === 'true_zero') {
+      els.sourceLine.innerHTML = `<span class="status-dot live"></span>公開 PubMed 查詢完成：近 ${state.days} 天入庫 0 篇`;
+    } else {
+      els.sourceLine.innerHTML = `<span class="status-dot fail"></span>本次查詢或解析未完成（紅燈硬擋，下方交辦包已停用）`;
+    }
+  }
+
+  function renderStatePanel() {
+    if (state.viewState === 'live_fail' && state.errorInfo) {
+      els.statePanel.hidden = false;
+      els.statePanel.className = 'state-panel fail';
+      els.mainGrid.hidden = true;
+      els.statePanel.innerHTML = `
+        <span class="state-pill fail">⛔ 查詢未完成・紅燈硬擋（已清空結果並停用複製）</span>
+        <h2 class="state-title">${escapeHtml(state.errorInfo.headline)}</h2>
+        <p class="state-desc">${escapeHtml(state.errorInfo.detail)}</p>
+        <div class="state-facts">
+          <div class="fact"><div class="k">攔截狀態</div><div class="v bad">${escapeHtml(state.errorInfo.code || 'FAILED')}</div></div>
+          <div class="fact"><div class="k">交辦包狀態</div><div class="v bad">已停用複製／下載，避免誤發空包</div></div>
+          <div class="fact"><div class="k">手動退路</div><div class="v">可切回教學示範或匯入本機檔案</div></div>
+        </div>
+        <div class="state-actions">
+          ${isOfflineBuild ? '' : '<button type="button" class="btn-primary" style="flex:0 0 auto" id="err-retry">重新查詢 PubMed</button>'}
+          <button type="button" class="btn-outline" id="err-demo">手動切回示範資料</button>
+          <button type="button" class="btn-outline" id="err-import">改匯入本機 .nbib / .txt</button>
+        </div>
+      `;
+      const retryBtn = document.getElementById('err-retry');
+      if (retryBtn) retryBtn.addEventListener('click', () => runLiveFetch(null));
+      document.getElementById('err-demo').addEventListener('click', () => {
+        if (window.location.hash.includes('simulate=')) {
+          history.replaceState(null, '', buildBookmarkHash(state.topicId, state.days));
+        }
+        loadDemoData();
+      });
+      document.getElementById('err-import').addEventListener('click', () => els.fileInput.click());
+      return;
+    }
+
+    if (state.viewState === 'true_zero' && state.zeroMeta) {
+      els.statePanel.hidden = false;
+      els.statePanel.className = 'state-panel zero';
+      els.mainGrid.hidden = true;
+      els.statePanel.innerHTML = `
+        <span class="state-pill zero">✓ 查詢成功・無新增紀錄</span>
+        <h2 class="state-title">近 ${state.zeroMeta.dateWindowDays} 天 PubMed 入庫 0 篇</h2>
+        <p class="state-desc">PubMed 實際解讀之檢索式：<code>${escapeHtml(state.zeroMeta.queryTranslation)}</code></p>
+        <div class="state-actions">
+          <button type="button" class="btn-primary" style="flex:0 0 auto" id="zero-30d">改查近 30 天</button>
+          <button type="button" class="btn-outline" id="zero-demo">回到示範資料</button>
+        </div>
+      `;
+      document.getElementById('zero-30d').addEventListener('click', () => {
+        state.days = 30;
+        runLiveFetch(null);
+      });
+      document.getElementById('zero-demo').addEventListener('click', loadDemoData);
+      return;
+    }
+
+    els.statePanel.hidden = true;
+    els.statePanel.innerHTML = '';
+    els.mainGrid.hidden = false;
+  }
+
+  function renderMiniList(records) {
+    if (!records || records.length === 0) {
+      return '<div class="mini-rec">（無）</div>';
+    }
+    return records
+      .map((r) => {
+        const meta = [r.journal, r.year, r.stat].filter(Boolean).join(' · ');
+        const ptStr = r.zoneLabels && r.zoneLabels.length > 0 ? ` [${r.zoneLabels.join('／')}]` : '';
+        return `<div class="mini-rec"><span class="mono">PMID ${escapeHtml(r.pmid || '缺')}</span><strong>${escapeHtml(truncate(r.title || '（無標題）', 64))}</strong>${meta ? `（${escapeHtml(meta)}${escapeHtml(ptStr)}）` : ''}</div>`;
+      })
+      .join('');
+  }
+
+  function renderZone2(res) {
+    if (res.sourceMeta && res.sourceMeta.kind === 'live' && res.pubmedCount !== null) {
+      els.gateMeta.textContent = res.truncatedCount > 0
+        ? `命中 ${res.pubmedCount} 篇（取回最新 ${res.totalInput} 篇）`
+        : `命中 ${res.pubmedCount} 篇（全數取回）`;
+    } else {
+      els.gateMeta.textContent = `讀入 ${res.totalInput} 篇${res.duplicates.length > 0 ? `（折疊 ${res.duplicates.length} 副本）` : ''}`;
+    }
+
+    const heldPeeks = [];
+    for (const a of res.alerts) {
+      heldPeeks.push(`<div class="pk-row"><span>PMID ${escapeHtml(a.pmid)} · ${escapeHtml(truncate(a.title, 16))}</span><strong>${escapeHtml(a.reason)}</strong></div>`);
+    }
+    for (const p of res.pending) {
+      heldPeeks.push(`<div class="pk-row"><span>#${p.globalIndex} ${escapeHtml(truncate(p.title || '（無標題）', 18))}</span><strong>${escapeHtml(p.reason)}</strong></div>`);
+    }
+    for (const g of res.conflictGroups) {
+      heldPeeks.push(`<div class="pk-row"><span>#${g.recordIndices.join('、#')} 同 PMID ${escapeHtml(g.pmid)}</span><strong>${escapeHtml(g.diffLabel)}</strong></div>`);
+    }
+
+    const heldCardHtml = res.heldCount > 0
+      ? `
+        <div class="g-item danger">
+          <div class="g-top"><span class="g-label">撤稿／更正／缺件警示（已隔離）</span><span class="g-count">${res.heldCount} 筆</span></div>
+          <div class="g-desc">不混進正常清單，需人工核對才算全部完成</div>
+          <div class="danger-peeks">${heldPeeks.join('')}</div>
+        </div>
+      `
+      : `
+        <div class="g-item ok-muted">
+          <div class="g-top"><span class="g-label">撤稿／更正／缺件警示</span><span class="g-count" style="color:var(--primary)">0 筆</span></div>
+          <div class="g-desc">本批未檢出標記撤稿、勘誤、缺 PMID 或欄位衝突</div>
+        </div>
+      `;
+
+    const allActionable = [...res.zoneA, ...res.zoneB];
+    els.gateStack.innerHTML = `
+      <div class="g-item">
+        <div class="g-top"><span class="g-label">隨機試驗／臨床指引</span><span class="g-count">${res.zoneA.length} 篇</span></div>
+        <div class="g-desc">附完整摘要，優先放進右側交辦包</div>
+        ${res.zoneA.length > 0 ? `<button type="button" class="g-toggle" data-exp="zoneA">${state.expanded.zoneA ? '收合標題 ▴' : `展開看 ${res.zoneA.length} 篇標題 ▸`}</button>` : ''}
+        <div class="g-expand" ${state.expanded.zoneA ? '' : 'hidden'}>${renderMiniList(res.zoneA)}</div>
+      </div>
+
+      <div class="g-item warn">
+        <div class="g-top"><span class="g-label">無摘要（已鎖成僅列書目）</span><span class="g-count">${res.bibOnlyCount} 篇</span></div>
+        <div class="g-desc">交辦包明文要求 AI 不得只看標題推論結論</div>
+        ${res.bibOnlyCount > 0 ? `<button type="button" class="g-toggle" data-exp="bibOnly">${state.expanded.bibOnly ? '收合標題 ▴' : `展開看 ${res.bibOnlyCount} 篇標題 ▸`}</button>` : ''}
+        <div class="g-expand" ${state.expanded.bibOnly ? '' : 'hidden'}>${renderMiniList(res.bibOnlyRecords)}</div>
+      </div>
+
+      ${heldCardHtml}
+
+      <div class="g-other">
+        <span>另有 <strong>${res.zoneB.length} 篇</strong>一般研究與剛入庫新文${res.duplicates.length > 0 ? ` · 折疊 ${res.duplicates.length} 副本` : ''}</span>
+        <button type="button" class="g-toggle" style="margin:0" data-exp="all">${state.expanded.all ? '收合清單 ▴' : `全部 ${allActionable.length} 篇 ▸`}</button>
+      </div>
+      <div class="g-expand" style="border-top:1px solid var(--border);margin-top:0" ${state.expanded.all ? '' : 'hidden'}>${renderMiniList(allActionable)}</div>
+    `;
+  }
+
+  function renderZone3(res, pack) {
+    els.segWrap.innerHTML = Object.values(TASK_PRESETS)
+      .map(
+        (p) =>
+          `<button type="button" class="seg-btn ${state.taskKey === p.key ? 'active' : ''}" data-task="${p.key}">${escapeHtml(p.label)}</button>`
+      )
+      .join('');
+
+    const preset = TASK_PRESETS[state.taskKey] || TASK_PRESETS.morning;
+    const topicSuffix = res.sourceMeta.kind === 'live'
+      ? `（${res.sourceMeta.topicLabel || 'PubMed'} · 近 ${res.sourceMeta.dateWindowDays} 天）`
+      : res.sourceMeta.kind === 'demo'
+      ? '（教學驗證範例）'
+      : '（本機匯入檔）';
+
+    els.briefTitle.textContent = `${preset.docTitle}${topicSuffix}`;
+    els.briefSize.textContent = pack.isLong
+      ? `約 ${pack.packChars.toLocaleString()} 字元（偏長，建議分批貼）`
+      : `約 ${pack.packChars.toLocaleString()} 字元`;
+    els.briefSize.className = pack.isLong ? 'brief-size long' : 'brief-size';
+    els.btnToggleRaw.textContent = state.showFullPack ? '收合全文 ▴' : '展開全文 ▸';
+
+    const includeZoneBAbstracts = res.zoneA.length === 0 && res.zoneB.length <= 10;
+
+    els.briefRows.innerHTML = `
+      <div class="b-row">
+        <div class="b-row-t">重點摘要區（${res.zoneA.length} 篇隨機試驗／指引）</div>
+        <div class="b-row-d">${res.zoneA.length > 0 ? '已附完整摘要正文與 PubMed 類型標籤，要求 AI 每篇限 3 行重點並附原文依據。' : '本批尚無標記為隨機試驗／指引之篇目（近期剛入庫新文常尚未標完類型）。'}</div>
+      </div>
+      <div class="b-row">
+        <div class="b-row-t ${res.bibOnlyCount > 0 ? 'warn' : ''}">一般清單與無摘要鎖定（${res.zoneB.length} 篇一般新文 · 共 ${res.bibOnlyCount} 篇無摘要）</div>
+        <div class="b-row-d">${includeZoneBAbstracts ? '已附摘要正文' : '僅列標題、年份與入庫狀態避免爆字數'}；無摘要條目明文鎖定不得推論結果。</div>
+      </div>
+      <div class="b-row">
+        <div class="b-row-t ${res.heldCount > 0 ? 'danger' : ''}">獨立核對區（${res.heldCount} 筆撤稿／更正／缺件／衝突）</div>
+        <div class="b-row-d">${res.heldCount > 0 ? '單獨附於文末提醒人工確認，不計入本次已完成篇數。' : '本批無撤稿、缺件或衝突紀錄。'}</div>
+      </div>
+    `;
+
+    els.rawPreview.hidden = !state.showFullPack;
+    if (state.showFullPack) {
+      els.rawPreview.textContent = pack.text;
+    }
+
+    if (res.truncatedCount > 0) {
+      els.truncNote.hidden = false;
+      els.truncNote.textContent = `提醒：PubMed 共命中 ${res.pubmedCount} 篇，本次取回最新 ${res.totalInput} 篇，其餘 ${res.truncatedCount} 篇未納入分流（已寫進交辦包開頭）。`;
+    } else {
+      els.truncNote.hidden = true;
+    }
+
+    const canExport = res.totalInput > 0;
+    els.btnCopy.disabled = !canExport;
+    els.btnDownload.disabled = !canExport;
+  }
+
+  function render() {
+    renderZone1();
+    renderStatePanel();
+    if (state.triage && state.pack) {
+      renderZone2(state.triage);
+      renderZone3(state.triage, state.pack);
+    }
   }
 
   function openModal(title, bodyHtml, onReady) {
@@ -343,57 +514,116 @@ export function mountApp() {
     els.modalBody.innerHTML = '';
   }
 
-  els.btnChooseFile.addEventListener('click', () => els.fileInput.click());
-  els.fileInput.addEventListener('change', (e) => {
-    handleFiles(e.target.files);
-    e.target.value = '';
+  // Event bindings
+  els.chipsWrap.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-topic]');
+    if (!btn) return;
+    const topic = getPresetTopic(btn.dataset.topic);
+    state.topicId = topic.id;
+    state.customQuery = topic.query;
+    state.isCustomEdited = false;
+    els.queryHint.textContent = '已切換預設藥師主題，按下「查最新文獻」才會連線 PubMed。';
+    els.queryHint.className = 'query-hint';
+    renderZone1();
   });
 
-  els.btnDemo.addEventListener('click', () => {
-    state.files = [{ name: DEMO_FILENAME, text: DEMO_NBIB_TEXT }];
-    state.isDemo = true;
-    state.activeTab = 'actionable';
-    recompute();
+  els.windowSelect.addEventListener('change', (e) => {
+    state.days = Number(e.target.value) === 30 ? 30 : 14;
+    renderZone1();
   });
 
-  for (const evName of ['dragenter', 'dragover']) {
-    els.importBar.addEventListener(evName, (e) => {
-      e.preventDefault();
-      els.importBar.classList.add('drag-over');
-    });
-  }
-  for (const evName of ['dragleave', 'drop']) {
-    els.importBar.addEventListener(evName, (e) => {
-      e.preventDefault();
-      els.importBar.classList.remove('drag-over');
-    });
-  }
-  els.importBar.addEventListener('drop', (e) => {
-    if (e.dataTransfer && e.dataTransfer.files) {
-      handleFiles(e.dataTransfer.files);
+  els.btnFetch.addEventListener('click', () => runLiveFetch(null));
+
+  els.btnToggleQuery.addEventListener('click', () => {
+    state.queryDrawerOpen = !state.queryDrawerOpen;
+    renderZone1();
+  });
+
+  els.queryInput.addEventListener('input', (e) => {
+    state.customQuery = e.target.value;
+    const preset = getPresetTopic(state.topicId);
+    state.isCustomEdited = state.customQuery.trim() !== preset.query.trim();
+    const g = checkQueryPrivacy(state.customQuery);
+    if (g.blocked) {
+      els.queryHint.textContent = g.error;
+      els.queryHint.className = 'query-hint warn';
+    } else if (g.warning) {
+      els.queryHint.textContent = g.warning;
+      els.queryHint.className = 'query-hint warn';
+    } else {
+      els.queryHint.textContent = '可自由調整英文檢索詞後按「查最新文獻」。';
+      els.queryHint.className = 'query-hint';
     }
   });
 
-  els.tabsWrap.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-tab]');
+  els.btnBookmark.addEventListener('click', async () => {
+    const hash = buildBookmarkHash(state.topicId, state.days);
+    const baseUrl = window.location.href.split('#')[0];
+    const shareUrl = `${baseUrl}${hash}`;
+    const ok = await copyTextWithFallback(shareUrl);
+    const orig = '複製追蹤連結';
+    els.btnBookmark.textContent = ok
+      ? state.isCustomEdited
+        ? '已複製預設主題連結（不含自訂字詞）✓'
+        : '已複製追蹤連結 ✓'
+      : '複製失敗';
+    setTimeout(() => {
+      els.btnBookmark.textContent = orig;
+    }, 2400);
+  });
+
+  els.btnImportFile.addEventListener('click', () => els.fileInput.click());
+  els.fileInput.addEventListener('change', (e) => {
+    handleImportedFiles(e.target.files);
+    e.target.value = '';
+  });
+
+  for (const evName of ['dragenter', 'dragover']) {
+    els.zone1.addEventListener(evName, (e) => {
+      e.preventDefault();
+      els.zone1.classList.add('drag-over');
+    });
+  }
+  for (const evName of ['dragleave', 'drop']) {
+    els.zone1.addEventListener(evName, (e) => {
+      e.preventDefault();
+      els.zone1.classList.remove('drag-over');
+    });
+  }
+  els.zone1.addEventListener('drop', (e) => {
+    if (e.dataTransfer && e.dataTransfer.files) {
+      handleImportedFiles(e.dataTransfer.files);
+    }
+  });
+
+  els.gateStack.addEventListener('click', (e) => {
+    const btn = e.target.closest('button[data-exp]');
     if (!btn) return;
-    state.activeTab = btn.dataset.tab;
-    render();
+    const key = btn.dataset.exp;
+    state.expanded[key] = !state.expanded[key];
+    renderZone2(state.triage);
   });
 
   els.segWrap.addEventListener('click', (e) => {
     const btn = e.target.closest('button[data-task]');
     if (!btn) return;
     state.taskKey = btn.dataset.task;
-    state.pack = buildDispatchPack(state.result, state.taskKey);
-    renderRightPreview(state.result, state.pack);
+    if (state.triage) {
+      state.pack = buildDispatchPack(state.triage, state.taskKey);
+      renderZone3(state.triage, state.pack);
+    }
+  });
+
+  els.btnToggleRaw.addEventListener('click', () => {
+    state.showFullPack = !state.showFullPack;
+    if (state.triage && state.pack) renderZone3(state.triage, state.pack);
   });
 
   els.btnCopy.addEventListener('click', async () => {
     if (!state.pack) return;
     const ok = await copyTextWithFallback(state.pack.text);
-    const orig = '複製交辦包（可直接貼入 ChatGPT / Claude / Gemini）';
-    els.btnCopy.textContent = ok ? '已複製完整交辦包 ✓（可直接貼進聊天 AI）' : '複製失敗，請改按右側下載 .md';
+    const orig = '複製交辦包（貼入 ChatGPT / Claude / Gemini）';
+    els.btnCopy.textContent = ok ? '已複製完整交辦包 ✓' : '複製失敗，請改按右側下載 .md';
     setTimeout(() => {
       els.btnCopy.textContent = orig;
     }, 2400);
@@ -406,57 +636,63 @@ export function mountApp() {
     downloadTextFile(`med-triage-pack-${state.taskKey}-${ymd}.md`, state.pack.text);
   });
 
-  els.btnPasteOpen.addEventListener('click', () => {
+  // Single honest boundary + export modal (keeps main UI clean & free of defensive clutter)
+  els.btnBoundary.addEventListener('click', () => {
+    openModal(
+      '資料流向、分區依據與離線備援',
+      `
+        <p style="margin-top:0"><strong>資料怎麼流動（本工具沒有自己的後端伺服器）：</strong></p>
+        <ol style="padding-left:20px">
+          <li><strong>打開網頁</strong>：從 GitHub Pages 載入靜態頁面，預設顯示教學示範，開頁與讀追蹤連結均 0 次連線 PubMed。</li>
+          <li><strong>按下「查最新文獻」</strong>：你的瀏覽器直接將檢索詞與時間窗送往美國國家醫學圖書館（NCBI PubMed 公開介面）；瀏覽器 CSP 限制不可連往其他外部網域。請僅輸入公開藥名或臨床主題。</li>
+          <li><strong>分流與匯入</strong>：解析、去重、隔離撤稿與組裝交辦包全程於本機瀏覽器完成；若你匯入本機 <code>.nbib</code>／<code>.txt</code>，檔案不會離開你的電腦。</li>
+          <li><strong>貼入聊天 AI</strong>：按下複製並貼入 ChatGPT／Claude／Gemini 時，該步驟由你自行送往該服務。</li>
+        </ol>
+        <p><strong>分區規則與誠實邊界：</strong></p>
+        <ul style="padding-left:20px">
+          <li>「隨機試驗／臨床指引」是依 PubMed <code>Publication Type</code> 精確字串比對（包含 Practice Guideline、Guideline、Randomized Controlled Trial、Systematic Review、Meta-Analysis），用來排閱讀順序，不代表研究品質或 GRADE 評分。</li>
+          <li>近 14 天剛入庫 PubMed 的文獻常尚未標完 <code>Publication Type</code>（狀態為 In-Process 或 Publisher），會先列在一般清單，不代表它們不是隨機試驗。</li>
+          <li>想從 PubMed 手動匯出檔案做本機合併：在 PubMed 結果頁點 <strong>Save → Format 選 PubMed（.txt）</strong> 或 <strong>Send to → Citation manager（.nbib）</strong>，再拖入本頁步驟 1 即可。</li>
+        </ul>
+        <div class="modal-actions">
+          <button type="button" class="btn-outline" id="open-paste-from-help">直接貼上 PubMed 標籤文字</button>
+          <button type="button" class="btn-primary" style="flex:0 0 auto;padding:8px 18px" id="help-close">知道了</button>
+        </div>
+      `,
+      () => {
+        document.getElementById('help-close').addEventListener('click', closeModal);
+        document.getElementById('open-paste-from-help').addEventListener('click', openPasteModal);
+      }
+    );
+  });
+
+  function openPasteModal() {
     openModal(
       '直接貼上 PubMed 標籤文字（.nbib / PubMed .txt）',
       `
-        <p style="margin-top:0">若暫時不方便存檔，可直接把從 PubMed 匯出的標籤文字（以 <code>PMID-</code>、<code>TI  -</code> 等開頭）貼在下方解析。</p>
+        <p style="margin-top:0">把 PubMed 匯出的標籤文字（以 <code>PMID-</code>、<code>TI  -</code> 等開頭）貼在下方，全程在本機解析。</p>
         <textarea id="paste-textarea" class="paste-area" placeholder="PMID- 33567185&#10;DP  - 2021 Mar 18&#10;TI  - ..."></textarea>
         <div class="modal-actions">
           <button type="button" class="btn-outline" id="paste-cancel">取消</button>
-          <button type="button" class="btn-primary" style="flex:0 0 auto;padding:8px 18px" id="paste-submit">解析並分流</button>
+          <button type="button" class="btn-primary" style="flex:0 0 auto;padding:8px 18px" id="paste-submit">本機解析並分流</button>
         </div>
       `,
       () => {
         document.getElementById('paste-cancel').addEventListener('click', closeModal);
         document.getElementById('paste-submit').addEventListener('click', () => {
           const val = document.getElementById('paste-textarea').value;
-          state.files = [{ name: 'pasted_pubmed.txt', text: val }];
-          state.isDemo = false;
-          state.activeTab = 'actionable';
           closeModal();
-          recompute();
+          processLocalFiles([{ name: 'pasted_pubmed.txt', text: val }]);
         });
       }
     );
-  });
-
-  els.btnHelp.addEventListener('click', () => {
-    openModal(
-      '怎麼從 PubMed 匯出檔案＆本工具邊界說明',
-      `
-        <p style="margin-top:0"><strong>3 步從 PubMed 匯出：</strong></p>
-        <ol style="padding-left:20px;line-height:1.75">
-          <li>在 PubMed 查完文獻後，點選結果列上方的 <strong>Save</strong>。</li>
-          <li><strong>Selection</strong> 選你要的筆數（例如 All results on this page），<strong>Format</strong> 選 <strong>PubMed</strong>（存成 <code>.txt</code>）或按 <strong>Send to → Citation manager</strong>（存成 <code>.nbib</code>）。</li>
-          <li>把一份或多份 <code>.nbib</code>／<code>.txt</code> 直接拖進本頁「步驟 1」即可完成去重、隔離缺件並組出交辦包。</li>
-        </ol>
-        <p><strong>為什麼不直接把檔案丟進聊天 AI？</strong><br>
-        去重、總筆數守恆、抓缺 PMID 與偵測同 PMID 欄位衝突屬於確定性規則，交給本機程式硬算可避免漏數或覆蓋；濾除冗餘機讀標籤後再交給 AI 讀懂臨床意義，更省額度也更穩。</p>
-        <p><strong>工具能力邊界（離線誠實聲明）：</strong></p>
-        <ul style="padding-left:20px;line-height:1.7">
-          <li>本頁僅驗證 PMID 為正整數格式（標註「格式符合」），離線狀態無法連線 NCBI 核對該 PMID 是否真實存在或驗證 AI 後續回覆的臨床主張。</li>
-          <li>本頁全程於你的瀏覽器本機運算、無任何後端或網路請求；按下「複製交辦包」後，若自行貼入外部聊天 AI，該步驟屬你的外部送出，請依院內規範僅處理公開文獻。</li>
-        </ul>
-      `
-    );
-  });
+  }
 
   els.btnQc.addEventListener('click', () => {
     openModal(
       '演講延伸範本：P13 配對對照 QC 考題',
       `
-        <p style="margin-top:0">交辦整批新文獻前，可先用兩篇你已知結論差異的公開摘要測試聊天 AI 是否會混淆檢驗指標與臨床結局、或看標題腦補。</p>
+        <p style="margin-top:0">交辦整批新文獻前，先用兩篇你已知結論差異的公開摘要測試聊天 AI 是否會混淆終點或看標題腦補。</p>
         <pre>${escapeHtml(P13_QC_TEMPLATE)}</pre>
         <div class="modal-actions">
           <button type="button" class="btn-outline" id="qc-close">關閉</button>
@@ -481,5 +717,11 @@ export function mountApp() {
     if (e.key === 'Escape' && !els.modalBackdrop.hidden) closeModal();
   });
 
-  recompute();
+  // Initial state: 0 network calls on page load!
+  // If stage hook #simulate=... is present in hash, show the deterministic red hard-gate immediately.
+  if (hashInit.simulate && !isOfflineBuild && typeof window.__fetchPubMedRecent === 'function') {
+    runLiveFetch(hashInit.simulate);
+  } else {
+    loadDemoData();
+  }
 }
